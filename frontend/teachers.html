@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="uz" data-theme="light">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin Customer v1.0 - O'qituvchilar</title>
+    
+    <link rel="icon" type="image/jpeg" href="https://i.ibb.co/gZjYk8w1/logo.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <link rel="stylesheet" href="css/style.css" />
+
+    <style>
+        .header-divider {
+            position: fixed;
+            top: 73px;
+            left: 220px;
+            right: 0;
+            height: 1px;
+            background: var(--border-color);
+            z-index: 99;
+            pointer-events: none;
+        }
+        @media (max-width: 768px) {
+            .header-divider { top: 65px; left: 0; }
+        }
+        .top-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 32px;
+            background: var(--bg-header);
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            border-bottom: 1px solid var(--border-color);
+            height: 73px;
+            min-height: 73px;
+        }
+        @media (max-width: 768px) {
+            .top-header { height: 65px; min-height: 65px; padding: 12px 16px; }
+        }
+        .sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 20px 16px 16px 16px;
+            border-bottom: 1px solid var(--border-color);
+            flex-shrink: 0;
+            height: 73px;
+            min-height: 73px;
+        }
+        @media (max-width: 768px) {
+            .sidebar-brand { height: 65px; min-height: 65px; padding: 14px 16px; }
+        }
+        .menu-toggle { display: none !important; }
+        @media (max-width: 768px) { .menu-toggle { display: flex !important; } }
+
+        #searchInput:focus {
+            border-color: var(--border-focus);
+            box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.15);
+            outline: none;
+        }
+
+        .theme-toggle-header {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            border: 1px solid var(--border-color);
+            background: var(--bg-card);
+            color: var(--text-primary);
+            cursor: pointer;
+            transition: var(--transition);
+            font-size: 1rem;
+        }
+        .theme-toggle-header:hover { background: var(--bg-hover); transform: scale(1.05); }
+        .theme-toggle-header .sun-icon { display: none; }
+        .theme-toggle-header .moon-icon { display: block; }
+        [data-theme="dark"] .theme-toggle-header .sun-icon { display: block; }
+        [data-theme="dark"] .theme-toggle-header .moon-icon { display: none; }
+
+        .day-badge {
+            display: inline-block;
+            padding: 2px 6px;
+            background: var(--bg-hover);
+            border-radius: 4px;
+            font-size: 0.6rem;
+            margin: 1px 2px;
+            color: var(--text-secondary);
+            font-weight: 500;
+        }
+        .day-badge.active-day { background: var(--color-success); color: white; }
+
+        .working-days-group {
+            display: flex !important;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 6px;
+        }
+        .form-group .working-days-group label.day-checkbox {
+            display: flex !important;
+            flex-direction: row !important;
+            align-items: center !important;
+            justify-content: flex-start !important;
+            gap: 8px;
+            padding: 9px 16px;
+            border: 2px solid var(--border-color);
+            border-radius: 8px;
+            cursor: pointer;
+            transition: var(--transition);
+            background: var(--bg-card);
+            font-size: 0.82rem;
+            color: var(--text-secondary);
+            width: auto !important;
+            flex: 0 0 auto;
+        }
+        .form-group .working-days-group label.day-checkbox:hover {
+            border-color: var(--text-muted);
+            background: var(--bg-hover);
+        }
+        .form-group .working-days-group label.day-checkbox input[type="checkbox"] {
+            width: 16px !important;
+            height: 16px !important;
+            display: inline-block !important;
+            margin: 0 !important;
+            accent-color: var(--color-purple);
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .form-group .working-days-group label.day-checkbox span {
+            display: inline-block !important;
+            white-space: nowrap;
+        }
+        .day-checkbox input[type="checkbox"]:checked + span {
+            color: var(--text-primary);
+            font-weight: 600;
+        }
+        .day-checkbox:has(input:checked) {
+            border-color: var(--color-purple);
+            background: var(--bg-active);
+        }
+        [data-theme="dark"] .day-checkbox:has(input:checked) {
+            background: #2a1a4a;
+            border-color: #7c3aed;
+        }
+        /* ⭐ GENDER BADGE */
+        .gender-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 10px;
+            border-radius: 12px;
+            font-size: 0.7rem;
+            font-weight: 500;
+        }
+        .gender-badge.male { background: #e8f0fe; color: #007aff; }
+        .gender-badge.female { background: #fce4ec; color: #e91e63; }
+        [data-theme="dark"] .gender-badge.male { background: #1a2a4a; color: #4a9aff; }
+        [data-theme="dark"] .gender-badge.female { background: #3a1a2a; color: #e91e63; }
+
+        /* ⭐ GENDER RADIO */
+        .gender-wrapper {
+            display: flex;
+            gap: 12px;
+            margin-top: 4px;
+            flex-wrap: wrap;
+        }
+        .gender-option {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 16px;
+            border: 2px solid var(--border-color);
+            border-radius: 8px;
+            cursor: pointer;
+            background: var(--bg-input);
+            color: var(--text-secondary);
+            font-size: 0.85rem;
+            transition: var(--transition);
+        }
+        .gender-option input[type="radio"] {
+            accent-color: #007aff;
+            width: 16px;
+            height: 16px;
+            cursor: pointer;
+        }
+        .gender-option.active { border-color: #007aff; background: #e8f0fe; color: #007aff; }
+        [data-theme="dark"] .gender-option.active { border-color: #4a9aff; background: #1a2a4a; color: #4a9aff; }
+
+        /* ⭐⭐⭐ JADVAL VA TOOLBAR UCHUN MAXSUS SOZLAMALAR ⭐⭐⭐ */
+
+        /* Toolbar (tugma va qidiruv) uchun cheklov */
+ .toolbar {
+    padding: 5px 32px 0 32px !important; /* 5px pastga */
+    box-sizing: border-box;
+}
+
+        .toolbar .search-box {
+    margin-top: 5px !important;
+}
+
+        /* Jadval konteyneri: chapdan 32px, o'ngdan 0, tepadan 14px */
+        .table-container {
+            margin-left: 32px !important;
+            margin-right: 0 !important;
+            margin-top: 14px !important; /* ⭐ Tugma bilan jadval orasidagi masofa */
+            max-height: calc(100vh - 210px) !important;
+            overflow-y: auto !important;
+            overflow-x: auto !important;
+            position: relative !important;
+            background: transparent !important;
+            border: none !important;
+            border-radius: 0 !important;
+            padding: 0 !important;
+            box-shadow: none !important;
+            width: auto !important;
+        }
+
+        /* Jadvalning o'zi */
+        .data-table {
+            width: 100% !important;
+            border-collapse: separate !important;
+            border-spacing: 0 !important;
+            min-width: 1200px !important;
+            background: var(--bg-card) !important;
+            border: 1px solid var(--border-color) !important;
+            border-radius: 12px !important;
+            box-shadow: none !important;
+        }
+
+        /* ⭐ SARLAVHANI QOTIB TURISHI UCHUN MAXSUS SOZLAMA */
+        .data-table thead {
+            position: sticky !important;
+            top: 0 !important;
+            z-index: 20 !important;
+        }
+
+        .data-table thead th {
+            position: sticky !important;
+            top: 0 !important;
+            background: var(--bg-header) !important;
+            z-index: 20 !important;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.08) !important;
+            white-space: nowrap !important;
+            padding: 14px 16px !important;
+            text-align: left !important;
+            font-size: 0.75rem !important;
+            font-weight: 600 !important;
+            color: var(--text-secondary) !important;
+            text-transform: uppercase !important;
+            letter-spacing: 0.5px !important;
+            border-bottom: 1px solid var(--border-color) !important;
+            border-right: none !important;
+        }
+
+        .data-table thead th:first-child {
+            border-top-left-radius: 12px !important;
+        }
+        .data-table thead th:last-child {
+            border-top-right-radius: 12px !important;
+        }
+
+        /* Qatorlar (tbody) */
+        .data-table tbody td {
+            padding: 12px 16px !important;
+            border-bottom: 1px solid var(--border-color) !important;
+            font-size: 0.85rem !important;
+            color: var(--text-primary) !important;
+            white-space: nowrap !important;
+            vertical-align: middle !important;
+            background: var(--bg-card) !important;
+            border-right: none !important;
+        }
+
+        .data-table tbody tr:last-child td {
+            border-bottom: none !important;
+        }
+
+        .data-table tbody tr:last-child td:first-child {
+            border-bottom-left-radius: 12px !important;
+        }
+        .data-table tbody tr:last-child td:last-child {
+            border-bottom-right-radius: 12px !important;
+        }
+
+        .data-table tbody tr:hover td {
+            background: var(--bg-hover) !important;
+        }
+
+        .actions-container {
+            display: flex !important;
+            gap: 6px !important;
+            align-items: center !important;
+        }
+
+        /* ⭐ YUKLASH INDIKATORI */
+        .loading-row td {
+            text-align: center;
+            padding: 40px 16px !important;
+        }
+        .loading-spinner {
+            display: inline-block;
+            width: 24px;
+            height: 24px;
+            border: 3px solid var(--border-color);
+            border-top-color: var(--color-purple);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            margin-right: 10px;
+            vertical-align: middle;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-brand">
+                <div class="brand-icon"><i class="fas fa-crown"></i></div>
+                <div class="brand-text">
+                    <span class="brand-name">Admin Customer</span>
+                    <span class="brand-version">v1.0</span>
+                </div>
+            </div>
+            <nav class="sidebar-nav">
+                <a href="dashboard.html" class="nav-link"><i class="fas fa-chart-pie"></i> Dashboard</a>
+                <a href="staff.html" class="nav-link"><i class="fas fa-users"></i> Xodimlar</a>
+                <a href="teachers.html" class="nav-link active"><i class="fas fa-chalkboard-teacher"></i> O'qituvchilar</a>
+                <a href="students.html" class="nav-link"><i class="fas fa-graduation-cap"></i> O'quvchilar</a>
+                <a href="payments.html" class="nav-link"><i class="fas fa-money-bill"></i> To'lovlar</a>
+                <a href="attendance.html" class="nav-link"><i class="fas fa-calendar-check"></i> Davomat</a>
+                <a href="reports.html" class="nav-link"><i class="fas fa-file-alt"></i> Hisobotlar</a>
+                <a href="subjects.html" class="nav-link"><i class="fas fa-book"></i> Fanlar</a>
+                <a href="all.html" class="nav-link"><i class="fas fa-th-list"></i> Barchasi</a>
+                <a href="settings.html" class="nav-link"><i class="fas fa-cog"></i> Sozlamalar</a>
+            </nav>
+            <div class="sidebar-footer">
+                <button id="logoutBtn" class="btn-logout"><i class="fas fa-sign-out-alt"></i> Chiqish</button>
+            </div>
+        </aside>
+        <div class="sidebar-overlay" id="sidebarOverlay"></div>
+        <div class="header-divider" id="headerDivider"></div>
+
+        <main class="main-content">
+            <header class="top-header">
+                <div class="header-left">
+                    <button id="menuToggle" class="menu-toggle"><i class="fas fa-bars"></i></button>
+                    <div>
+                        <h2><i class="fas fa-chalkboard-teacher"></i> O'qituvchilar</h2>
+                        <p class="text-muted">O'qituvchilarni boshqarish</p>
+                    </div>
+                </div>
+                <div class="header-right">
+                    <button class="theme-toggle-header" id="themeToggleHeader">
+                        <i class="fas fa-moon moon-icon"></i>
+                        <i class="fas fa-sun sun-icon"></i>
+                    </button>
+                    <div class="user-profile">
+                        <div class="user-avatar"><span id="userInitial">A</span></div>
+                        <div class="user-info">
+                            <p class="user-name" id="userName">Admin</p>
+                            <p class="user-role text-muted">Admin Customer</p>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <section class="toolbar">
+                <div class="search-box">
+                    <i class="fas fa-search"></i>
+                    <input type="text" id="searchInput" placeholder="Qidirish... (Ctrl+K)" />
+                </div>
+                <div class="filter-box">
+                    <select id="statusFilter">
+                        <option value="all">Barchasi</option>
+                        <option value="active">Faol</option>
+                        <option value="inactive">Faol emas</option>
+                        <option value="blocked">Bloklangan</option>
+                    </select>
+                </div>
+                <button class="btn-primary" id="addTeacherBtn" style="width:auto;padding:8px 18px;font-size:0.8rem;">
+                    <i class="fas fa-plus"></i> Yangi qo'shish
+                </button>
+            </section>
+
+            <section class="table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>F.I.SH</th>
+                            <th>Email</th>
+                            <th>Telefon</th>
+                            <th>Fani</th>
+                            <th>Jinsi</th>
+                            <th>Dars davomiyligi</th>
+                            <th>Oylik maosh</th>
+                            <th>Holati</th>
+                            <th>Amallar</th>
+                        </tr>
+                    </thead>
+                    <tbody id="teachersBody">
+                        <tr class="loading-row">
+                            <td colspan="10">
+                                <div class="loading-spinner"></div>
+                                <span>Yuklanmoqda...</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </section>
+        </main>
+    </div>
+
+
+    <script>
+        window.__API_BASE_URL__ = 'https://admin-customerr.onrender.com';
+    </script>
+    <script src="js/api.js"></script>
+    <script src="js/auth.js"></script>
+    <script src="js/theme.js"></script>
+    <script src="js/i18n.js"></script>
+    <script src="js/utils.js"></script>
+    <script src="js/teachers.js"></script>
+</body>
+</html>

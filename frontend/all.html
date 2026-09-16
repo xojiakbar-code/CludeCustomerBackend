@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="uz" data-theme="light">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin Customer v1.0 - Barcha ma'lumotlar</title>
+
+    <link rel="icon" type="image/jpeg" href="https://i.ibb.co/gZjYk8w1/logo.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+
+    <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+    <div class="app-container">
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-brand">
+                <div class="brand-icon"><i class="fas fa-crown"></i></div>
+                <div class="brand-text">
+                    <span class="brand-name">Admin Customer</span>
+                    <span class="brand-version">v1.0</span>
+                </div>
+            </div>
+            <nav class="sidebar-nav">
+                <a href="dashboard.html" class="nav-link">
+                    <i class="fas fa-chart-pie"></i> <span data-i18n="dashboard">Dashboard</span>
+                </a>
+                <a href="teachers.html" class="nav-link">
+                    <i class="fas fa-chalkboard-teacher"></i> <span data-i18n="teachers">O'qituvchilar</span>
+                </a>
+                <a href="students.html" class="nav-link">
+                    <i class="fas fa-graduation-cap"></i> <span data-i18n="students">O'quvchilar</span>
+                </a>
+                <a href="payments.html" class="nav-link">
+                    <i class="fas fa-money-bill"></i> <span data-i18n="payments">To'lovlar</span>
+                </a>
+                <a href="attendance.html" class="nav-link">
+                    <i class="fas fa-calendar-check"></i> <span data-i18n="attendance">Davomat</span>
+                </a>
+                <a href="reports.html" class="nav-link">
+                    <i class="fas fa-file-alt"></i> <span data-i18n="reports">Hisobotlar</span>
+                </a>
+                <a href="subjects.html" class="nav-link">
+                    <i class="fas fa-book"></i> <span data-i18n="subjects">Fanlar</span>
+                </a>
+                <a href="all.html" class="nav-link active">
+                    <i class="fas fa-th-list"></i> <span data-i18n="all">Barchasi</span>
+                </a>
+                <a href="settings.html" class="nav-link">
+                    <i class="fas fa-cog"></i> <span data-i18n="settings">Sozlamalar</span>
+                </a>
+            </nav>
+            <div class="sidebar-footer">
+                <button id="logoutBtn" class="btn-logout">
+                    <i class="fas fa-sign-out-alt"></i> <span data-i18n="logout">Chiqish</span>
+                </button>
+            </div>
+        </aside>
+
+        <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+        <main class="main-content">
+            <header class="top-header">
+                <div class="header-left">
+                    <button id="menuToggle" class="menu-toggle"><i class="fas fa-bars"></i></button>
+                    <div>
+                        <h2><i class="fas fa-th-list"></i> <span data-i18n="all">Barchasi</span></h2>
+                        <p class="text-muted">Barcha ma'lumotlar</p>
+                    </div>
+                </div>
+                <div class="header-right">
+                    <div class="user-profile">
+                        <div class="user-avatar" id="userAvatar">
+                            <span id="userInitial">A</span>
+                        </div>
+                        <div class="user-info">
+                            <p class="user-name" id="userName">Admin</p>
+                            <p class="user-role text-muted">Admin Customer</p>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <!-- Stats -->
+            <section class="all-stats-grid">
+                <div class="all-stat-card" onclick="window.location.href='teachers.html'">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <div>
+                            <div class="stat-number" id="allTeachers">0</div>
+                            <div class="stat-label" data-i18n="teachers">O'qituvchilar</div>
+                        </div>
+                        <div class="stat-icon-big"><i class="fas fa-chalkboard-teacher"></i></div>
+                    </div>
+                </div>
+                <div class="all-stat-card" onclick="window.location.href='students.html'">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <div>
+                            <div class="stat-number" id="allStudents">0</div>
+                            <div class="stat-label" data-i18n="students">O'quvchilar</div>
+                        </div>
+                        <div class="stat-icon-big"><i class="fas fa-graduation-cap"></i></div>
+                    </div>
+                </div>
+                <div class="all-stat-card" onclick="window.location.href='payments.html'">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <div>
+                            <div class="stat-number" id="allPayments">0</div>
+                            <div class="stat-label" data-i18n="payments">To'lovlar</div>
+                        </div>
+                        <div class="stat-icon-big"><i class="fas fa-money-bill"></i></div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Teachers Attendance -->
+            <section style="padding:0 24px 12px;">
+                <h3 style="font-size:0.95rem;font-weight:600;margin-bottom:12px;display:flex;align-items:center;gap:8px;">
+                    <i class="fas fa-chalkboard-teacher"></i> 
+                    <span data-i18n="teachers">O'qituvchilar</span> 
+                    <span data-i18n="attendance">davomati</span>
+                    <span style="font-size:0.7rem;color:var(--text-muted);font-weight:400;" id="todayDate"></span>
+                </h3>
+                <div id="teachersAttendanceList" class="all-attendance-grid">
+                    <div class="text-muted" style="grid-column:1/-1;text-align:center;padding:30px 0;" data-i18n="loading">
+                        <i class="fas fa-spinner fa-spin" style="font-size:1.5rem;display:block;margin-bottom:10px;"></i>
+                        Yuklanmoqda...
+                    </div>
+                </div>
+            </section>
+
+            <!-- Students Attendance -->
+            <section style="padding:0 24px 24px;">
+                <h3 style="font-size:0.95rem;font-weight:600;margin-bottom:12px;display:flex;align-items:center;gap:8px;">
+                    <i class="fas fa-graduation-cap"></i> 
+                    <span data-i18n="students">O'quvchilar</span> 
+                    <span data-i18n="attendance">davomati</span>
+                </h3>
+                <div id="studentsAttendanceList" class="all-attendance-grid">
+                    <div class="text-muted" style="grid-column:1/-1;text-align:center;padding:30px 0;" data-i18n="loading">
+                        <i class="fas fa-spinner fa-spin" style="font-size:1.5rem;display:block;margin-bottom:10px;"></i>
+                        Yuklanmoqda...
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
+        <i class="fas fa-moon moon"></i>
+        <i class="fas fa-sun sun"></i>
+    </button>
+
+    <script>
+        window.__API_BASE_URL__ = 'https://admin-customerr.onrender.com';
+    </script>
+    <script src="js/api.js"></script>
+    <script src="js/auth.js"></script>
+    <script src="js/theme.js"></script>
+    <script src="js/i18n.js"></script>
+    <script src="js/utils.js"></script>
+    <script src="js/all.js"></script>
+</body>
+</html>

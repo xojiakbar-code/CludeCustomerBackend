@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="uz" data-theme="light">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin Customer v1.0 - To'lovlar</title>
+    
+    <link rel="icon" type="image/jpeg" href="https://i.ibb.co/gZjYk8w1/logo.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <link rel="stylesheet" href="css/style.css" />
+
+    <style>
+        /* ============================================================
+           TO'LOV USULI PREVIEW
+           ============================================================ */
+        #paymentMethodPreview {
+            animation: fadeIn 0.3s ease;
+        }
+        #paymentMethodPreview img {
+            border: 1px solid var(--border-color);
+            background: white;
+        }
+        #paymentMethodPreview .method-emoji {
+            font-size: 1.5rem;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(-8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* ============================================================
+           PAYMENT STATS
+           ============================================================ */
+        .payment-stats-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 14px;
+            padding: 0 24px 16px;
+        }
+
+        .payment-stat-card {
+            background: var(--bg-card);
+            border-radius: var(--radius);
+            padding: 16px 20px;
+            border: 1px solid var(--border-color);
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+
+        .payment-stat-card .stat-icon {
+            width: 42px;
+            height: 42px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.2rem;
+            flex-shrink: 0;
+        }
+
+        .payment-stat-card .stat-icon.green {
+            background: #e8f5e9;
+            color: #34c759;
+        }
+        .payment-stat-card .stat-icon.purple {
+            background: #f3e8ff;
+            color: #7c3aed;
+        }
+        .payment-stat-card .stat-icon.blue {
+            background: #e8f0fe;
+            color: #007aff;
+        }
+        .payment-stat-card .stat-icon.orange {
+            background: #fff3e0;
+            color: #ff9500;
+        }
+
+        .payment-stat-card .stat-info .stat-label {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+        }
+        .payment-stat-card .stat-info .stat-value {
+            font-size: 1.3rem;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        [data-theme="dark"] .payment-stat-card .stat-icon.green {
+            background: #1a3a2a;
+            color: #4ac759;
+        }
+        [data-theme="dark"] .payment-stat-card .stat-icon.purple {
+            background: #2a1a4a;
+            color: #9a6aff;
+        }
+        [data-theme="dark"] .payment-stat-card .stat-icon.blue {
+            background: #1a2a4a;
+            color: #4a9aff;
+        }
+        [data-theme="dark"] .payment-stat-card .stat-icon.orange {
+            background: #3a2a1a;
+            color: #ff9a4a;
+        }
+
+        /* ============================================================
+           ACTION BUTTONS
+           ============================================================ */
+        .actions-container {
+            display: flex;
+            gap: 4px;
+            align-items: center;
+            flex-wrap: nowrap;
+            justify-content: center;
+        }
+
+        .actions-container .btn-secondary,
+        .actions-container .btn-danger {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 4px 8px;
+            font-size: 0.7rem;
+            border-radius: 6px;
+            border: none;
+            cursor: pointer;
+            transition: var(--transition);
+            min-width: 28px;
+            height: 26px;
+        }
+
+        .actions-container .btn-secondary {
+            background: var(--bg-hover);
+            color: var(--text-primary);
+            border: 1px solid var(--border-color);
+        }
+
+        .actions-container .btn-secondary:hover {
+            background: var(--bg-active);
+        }
+
+        .actions-container .btn-danger {
+            background: var(--color-danger);
+            color: #fff;
+        }
+
+        .actions-container .btn-danger:hover {
+            opacity: 0.8;
+        }
+
+        /* ============================================================
+           PAYMENT STATUS
+           ============================================================ */
+        .payment-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 10px;
+            border-radius: 20px;
+            font-size: 0.7rem;
+            font-weight: 500;
+        }
+
+        .payment-status.paid {
+            background: #e8f5e9;
+            color: #34c759;
+        }
+        .payment-status.pending {
+            background: #fff3e0;
+            color: #ff9500;
+        }
+        .payment-status.unpaid {
+            background: #fef2f2;
+            color: #ff3b30;
+        }
+
+        [data-theme="dark"] .payment-status.paid {
+            background: #1a3a2a;
+            color: #4ac759;
+        }
+        [data-theme="dark"] .payment-status.pending {
+            background: #3a2a1a;
+            color: #ff9a4a;
+        }
+        [data-theme="dark"] .payment-status.unpaid {
+            background: #3a1a1a;
+            color: #ff3b30;
+        }
+
+        /* ============================================================
+           MODAL
+           ============================================================ */
+        .modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.5);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 9999;
+            padding: 20px;
+            animation: fadeIn 0.3s ease;
+        }
+
+        .modal-content {
+            background: var(--bg-card);
+            border-radius: 16px;
+            padding: 24px;
+            max-width: 95%;
+            width: 100%;
+            max-height: 90vh;
+            overflow-y: auto;
+            border: 1px solid var(--border-color);
+            animation: slideUp 0.3s ease;
+            position: relative;
+            margin: auto;
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 16px;
+        }
+
+        .modal-header h3 {
+            font-size: 1rem;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 1.3rem;
+            cursor: pointer;
+            color: var(--text-muted);
+            padding: 0 6px;
+        }
+
+        .modal-close:hover {
+            color: var(--text-primary);
+        }
+
+        .modal-footer {
+            display: flex;
+            gap: 10px;
+            margin-top: 16px;
+            justify-content: flex-end;
+        }
+
+        .modal-footer .btn-secondary,
+        .modal-footer .btn-primary {
+            width: auto;
+            padding: 8px 20px;
+            font-size: 0.8rem;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        @keyframes slideUp {
+            from { transform: translateY(30px); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+
+        /* ============================================================
+           RESPONSIVE
+           ============================================================ */
+        @media (max-width: 1024px) {
+            .payment-stats-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+
+        @media (max-width: 768px) {
+            .payment-stats-grid {
+                grid-template-columns: 1fr;
+                padding: 0 16px 16px;
+            }
+
+            .modal-content {
+                padding: 16px;
+                max-width: 100%;
+            }
+
+            .modal-footer {
+                flex-direction: column;
+            }
+
+            .modal-footer .btn-secondary,
+            .modal-footer .btn-primary {
+                width: 100%;
+                justify-content: center;
+            }
+
+            .top-header {
+                padding: 12px 16px;
+            }
+
+            .header-left .text-muted {
+                display: none;
+            }
+
+            .user-info {
+                display: none;
+            }
+
+            .toolbar {
+                padding: 12px 16px;
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .filter-box {
+                justify-content: stretch;
+            }
+
+            .filter-box select {
+                flex: 1;
+            }
+
+            .data-table th,
+            .data-table td {
+                padding: 8px 10px;
+                font-size: 0.7rem;
+            }
+        }
+
+        @media (max-width: 480px) {
+            .data-table th,
+            .data-table td {
+                padding: 6px 8px;
+                font-size: 0.65rem;
+            }
+
+            .actions-container .btn-secondary,
+            .actions-container .btn-danger {
+                padding: 2px 6px;
+                font-size: 0.6rem;
+                min-width: 22px;
+                height: 22px;
+            }
+
+            .payment-status {
+                font-size: 0.6rem;
+                padding: 2px 6px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-brand">
+                <div class="brand-icon"><i class="fas fa-crown"></i></div>
+                <div class="brand-text">
+                    <span class="brand-name">Admin Customer</span>
+                    <span class="brand-version">v1.0</span>
+                </div>
+            </div>
+            <nav class="sidebar-nav">
+                <a href="dashboard.html" class="nav-link"><i class="fas fa-chart-pie"></i> <span data-i18n="dashboard">Dashboard</span></a>
+                <a href="teachers.html" class="nav-link"><i class="fas fa-chalkboard-teacher"></i> <span data-i18n="teachers">O'qituvchilar</span></a>
+                <a href="students.html" class="nav-link"><i class="fas fa-graduation-cap"></i> <span data-i18n="students">O'quvchilar</span></a>
+                <a href="payments.html" class="nav-link active"><i class="fas fa-money-bill"></i> <span data-i18n="payments">To'lovlar</span></a>
+                <a href="attendance.html" class="nav-link"><i class="fas fa-calendar-check"></i> <span data-i18n="attendance">Davomat</span></a>
+                <a href="reports.html" class="nav-link"><i class="fas fa-file-alt"></i> <span data-i18n="reports">Hisobotlar</span></a>
+                <a href="subjects.html" class="nav-link"><i class="fas fa-book"></i> <span data-i18n="subjects">Fanlar</span></a>
+                <a href="all.html" class="nav-link"><i class="fas fa-th-list"></i> <span data-i18n="all">Barchasi</span></a>
+                <a href="settings.html" class="nav-link"><i class="fas fa-cog"></i> <span data-i18n="settings">Sozlamalar</span></a>
+            </nav>
+            <div class="sidebar-footer">
+                <button id="logoutBtn" class="btn-logout"><i class="fas fa-sign-out-alt"></i> <span data-i18n="logout">Chiqish</span></button>
+            </div>
+        </aside>
+        <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+        <main class="main-content">
+            <header class="top-header">
+                <div class="header-left">
+                    <button id="menuToggle" class="menu-toggle"><i class="fas fa-bars"></i></button>
+                    <div>
+                        <h2><i class="fas fa-money-bill"></i> <span data-i18n="payments">To'lovlar</span></h2>
+                        <p class="text-muted">To'lovlarni boshqarish</p>
+                    </div>
+                </div>
+                <div class="header-right">
+                    <div class="user-profile">
+                        <div class="user-avatar"><span id="userInitial">A</span></div>
+                        <div class="user-info">
+                            <p class="user-name" id="userName">Admin</p>
+                            <p class="user-role text-muted">Admin Customer</p>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <section class="toolbar">
+                <div class="search-box">
+                    <i class="fas fa-search"></i>
+                    <input type="text" id="searchInput" placeholder="Qidirish..." data-i18n-placeholder="search" />
+                </div>
+                <div class="filter-box">
+                    <select id="statusFilter">
+                        <option value="all">Barchasi</option>
+                        <option value="paid">To'langan</option>
+                        <option value="pending">Kutilmoqda</option>
+                        <option value="unpaid">To'lanmagan</option>
+                    </select>
+                </div>
+                <div class="filter-box">
+                    <select id="paymentTypeFilter">
+                        <option value="all">Barchasi</option>
+                        <option value="student_fee">O'quvchi to'lovi</option>
+                        <option value="teacher_salary">O'qituvchi maoshi</option>
+                    </select>
+                </div>
+                <button class="btn-primary" id="addPaymentBtn" style="width:auto;padding:8px 18px;font-size:0.8rem;">
+                    <i class="fas fa-plus"></i> <span data-i18n="add_payment">Yangi qo'shish</span>
+                </button>
+            </section>
+
+            <!-- Stats -->
+            <section class="payment-stats-grid">
+                <div class="payment-stat-card">
+                    <div class="stat-icon green"><i class="fas fa-user-graduate"></i></div>
+                    <div class="stat-info">
+                        <p class="stat-label">O'quvchi to'lovi</p>
+                        <p class="stat-value" id="studentFeeExpected">0</p>
+                        <span class="stat-change positive" id="studentFeePending">0 ta qolgan</span>
+                    </div>
+                </div>
+                <div class="payment-stat-card">
+                    <div class="stat-icon purple"><i class="fas fa-money-bill-wave"></i></div>
+                    <div class="stat-info">
+                        <p class="stat-label">To'langan o'quvchi to'lovlari</p>
+                        <p class="stat-value" id="studentFeePaid">0</p>
+                        <span class="stat-change" id="studentFeeStatus">-</span>
+                    </div>
+                </div>
+                <div class="payment-stat-card">
+                    <div class="stat-icon blue"><i class="fas fa-chalkboard-teacher"></i></div>
+                    <div class="stat-info">
+                        <p class="stat-label">O'qituvchi maoshi</p>
+                        <p class="stat-value" id="teacherSalaryExpected">0</p>
+                        <span class="stat-change positive" id="teacherSalaryPending">0 ta qolgan</span>
+                    </div>
+                </div>
+                <div class="payment-stat-card">
+                    <div class="stat-icon orange"><i class="fas fa-wallet"></i></div>
+                    <div class="stat-info">
+                        <p class="stat-label">To'langan maosh</p>
+                        <p class="stat-value" id="teacherSalaryPaid">0</p>
+                        <span class="stat-change" id="teacherSalaryStatus">-</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Student Payments Table -->
+            <section class="table-container">
+                <h3 style="margin-bottom:10px;font-size:0.95rem;"><i class="fas fa-user-graduate"></i> O'quvchi to'lovlari</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th><span data-i18n="student_name">O'quvchi</span></th>
+                            <th><span data-i18n="teacher">O'qituvchi</span></th>
+                            <th><span data-i18n="payment_amount">Summa</span></th>
+                            <th><span data-i18n="payment_month">Oy</span></th>
+                            <th><span data-i18n="payment_status">Holati</span></th>
+                            <th>To'lov usuli</th>
+                            <th>To'lov vaqti</th>
+                            <th><span data-i18n="actions">Amallar</span></th>
+                        </tr>
+                    </thead>
+                    <tbody id="studentPaymentsBody">
+                        <tr><td colspan="8" class="text-center text-muted" data-i18n="loading">Yuklanmoqda...</td></tr>
+                    </tbody>
+                </table>
+            </section>
+
+            <!-- Teacher Payments Table -->
+            <section class="table-container" style="margin-top:16px;">
+                <h3 style="margin-bottom:10px;font-size:0.95rem;"><i class="fas fa-chalkboard-teacher"></i> O'qituvchi maoshlari</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>O'qituvchi</th>
+                            <th>Maosh</th>
+                            <th>Oy</th>
+                            <th>Holati</th>
+                            <th>To'lov usuli</th>
+                            <th>To'lov vaqti</th>
+                            <th>Amallar</th>
+                        </tr>
+                    </thead>
+                    <tbody id="teacherPaymentsBody">
+                        <tr><td colspan="7" class="text-center text-muted" data-i18n="loading">Yuklanmoqda...</td></tr>
+                    </tbody>
+                </table>
+            </section>
+        </main>
+    </div>
+
+    <!-- Theme Toggle -->
+    <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
+        <i class="fas fa-moon moon"></i><i class="fas fa-sun sun"></i>
+    </button>
+
+    <!-- ⭐ TO'LOV QO'SHISH MODAL (JavaScript orqali yaratiladi) -->
+
+    <script>
+        window.__API_BASE_URL__ = 'https://admin-customerr.onrender.com';
+    </script>
+    <script src="js/api.js"></script>
+    <script src="js/auth.js"></script>
+    <script src="js/theme.js"></script>
+    <script src="js/i18n.js"></script>
+    <script src="js/utils.js"></script>
+    <script src="js/payments.js"></script>
+</body>
+</html>

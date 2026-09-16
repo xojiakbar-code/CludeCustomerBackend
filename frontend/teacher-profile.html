@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="uz" data-theme="light">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Admin Customer - O'qituvchi profili</title>
+    
+    <link rel="icon" type="image/jpeg" href="https://i.ibb.co/gZjYk8w1/logo.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700;14..32,800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+
+    <link rel="stylesheet" href="css/style.css" />
+
+    <style>
+        /* ============================================================
+           TEACHER PROFILE - CHIROYLI STILLAR
+           ============================================================ */
+
+        .profile-container {
+            padding: 20px 24px;
+            max-width: 1000px;
+            margin: 0 auto;
+        }
+
+        .header-divider {
+            position: fixed;
+            top: 73px;
+            left: 220px;
+            right: 0;
+            height: 1px;
+            background: var(--border-color);
+            z-index: 99;
+            pointer-events: none;
+        }
+
+        @media (max-width: 768px) {
+            .header-divider { top: 65px; left: 0; }
+        }
+
+        .top-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 32px;
+            background: var(--bg-header);
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            border-bottom: 1px solid var(--border-color);
+            height: 73px;
+            min-height: 73px;
+        }
+
+        @media (max-width: 768px) {
+            .top-header { height: 65px; min-height: 65px; padding: 12px 16px; }
+        }
+
+        .sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 20px 16px 16px 16px;
+            border-bottom: 1px solid var(--border-color);
+            flex-shrink: 0;
+            height: 73px;
+            min-height: 73px;
+        }
+
+        @media (max-width: 768px) {
+            .sidebar-brand { height: 65px; min-height: 65px; padding: 14px 16px; }
+        }
+
+        .back-button {
+            display: flex !important;
+            align-items: center;
+            justify-content: center;
+            width: 36px;
+            height: 36px;
+            border-radius: 10px;
+            border: 1px solid var(--border-color);
+            background: var(--bg-card);
+            color: var(--text-primary);
+            cursor: pointer;
+            transition: var(--transition);
+            flex-shrink: 0;
+        }
+
+        .back-button:hover { background: var(--bg-hover); }
+
+        .header-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+        }
+
+        .header-left h2 { font-size: 1.05rem; white-space: nowrap; }
+        .header-left .text-muted { font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        /* ⭐ HEADER RIGHT - THEME + PROFILE */
+        .header-right {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .theme-toggle-header {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            border: 1px solid var(--border-color);
+            background: var(--bg-card);
+            color: var(--text-primary);
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-size: 1rem;
+            flex-shrink: 0;
+        }
+
+        .theme-toggle-header:hover { background: var(--bg-hover); transform: scale(1.05); }
+        .theme-toggle-header .sun-icon { display: none; }
+        .theme-toggle-header .moon-icon { display: block; }
+        [data-theme="dark"] .theme-toggle-header .sun-icon { display: block; }
+        [data-theme="dark"] .theme-toggle-header .moon-icon { display: none; }
+
+        .user-profile { display: flex; align-items: center; gap: 10px; }
+
+        .user-avatar {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            background: var(--avatar-bg);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--avatar-color);
+            font-weight: 600;
+            font-size: 0.8rem;
+            flex-shrink: 0;
+            transition: var(--transition);
+        }
+
+        .user-info .user-name { font-size: 0.8rem; font-weight: 600; color: var(--text-primary); }
+        .user-info .user-role { font-size: 0.65rem; color: var(--text-muted); }
+
+        .profile-header-card {
+            display: flex;
+            align-items: center;
+            gap: 24px;
+            background: var(--bg-card);
+            border-radius: var(--radius);
+            padding: 28px 32px;
+            border: 1px solid var(--border-color);
+            margin-bottom: 20px;
+            transition: var(--transition);
+        }
+
+        .profile-header-card:hover { box-shadow: 0 4px 20px rgba(0,0,0,0.05); }
+
+        .profile-avatar-large {
+            width: 90px;
+            height: 90px;
+            border-radius: 50%;
+            background: var(--text-primary);
+            color: var(--bg-primary);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2.4rem;
+            font-weight: 700;
+            flex-shrink: 0;
+        }
+
+        .profile-info h2 { font-size: 1.3rem; font-weight: 700; color: var(--text-primary); }
+        .profile-info .text-muted { color: var(--text-muted); margin-top: 2px; font-size: 0.85rem; }
+
+        .profile-badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+        .profile-badges .badge-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.7rem;
+            font-weight: 500;
+            background: var(--bg-hover);
+            color: var(--text-secondary);
+        }
+
+        .stats-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 14px;
+            background: var(--bg-card);
+            border-radius: var(--radius);
+            padding: 20px 24px;
+            border: 1px solid var(--border-color);
+            margin-bottom: 20px;
+        }
+
+        .stat-item-center { text-align: center; }
+        .stat-item-center .stat-number { font-size: 1.3rem; font-weight: 700; color: var(--text-primary); }
+        .stat-item-center .stat-label { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
+
+        .section-card {
+            background: var(--bg-card);
+            border-radius: var(--radius);
+            padding: 20px 24px;
+            border: 1px solid var(--border-color);
+            margin-bottom: 16px;
+            transition: var(--transition);
+        }
+
+        .section-card:hover { box-shadow: 0 2px 12px rgba(0,0,0,0.04); }
+
+        .section-card .section-title {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .section-card .section-title i { color: var(--text-muted); }
+        .section-card .section-title .sub-text { font-size: 0.7rem; font-weight: 400; color: var(--text-muted); margin-left: 4px; }
+
+        /* ⭐ MAOSH KARTALARI */
+        .salary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+        .salary-item {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 14px 16px;
+            background: var(--bg-hover);
+            border-radius: 10px;
+            border-left: 4px solid #007aff;
+            transition: all 0.2s ease;
+        }
+
+        .salary-item:hover { transform: translateX(4px); background: var(--bg-active); }
+
+        .salary-item .icon { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+        .salary-item .info .label { font-size: 0.65rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
+        .salary-item .info .value { font-size: 1rem; font-weight: 700; }
+
+        .salary-item.full-width { grid-column: 1 / -1; }
+
+        .salary-item.border-blue { border-left-color: #007aff; }
+        .salary-item.border-green { border-left-color: #34c759; }
+        .salary-item.border-orange { border-left-color: #ff9500; }
+        .salary-item.border-purple { border-left-color: #7c3aed; }
+        .salary-item.border-red { border-left-color: #ff6b6b; }
+
+        .salary-item .color-blue { color: #007aff; }
+        .salary-item .color-green { color: #34c759; }
+        .salary-item .color-orange { color: #ff9500; }
+        .salary-item .color-purple { color: #7c3aed; }
+        .salary-item .color-red { color: #ff6b6b; }
+
+        .salary-item.border-blue .icon { color: #007aff; }
+        .salary-item.border-green .icon { color: #34c759; }
+        .salary-item.border-orange .icon { color: #ff9500; }
+        .salary-item.border-purple .icon { color: #7c3aed; }
+        .salary-item.border-red .icon { color: #ff6b6b; }
+
+        /* ⭐ ISH VAQTLARI */
+        .working-hours-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+
+        .working-hour-item {
+            padding: 10px 12px;
+            background: var(--bg-hover);
+            border-radius: 8px;
+            font-size: 0.8rem;
+            border-left: 3px solid #007aff;
+        }
+
+        .working-hour-item .wh-top-row { display: flex; justify-content: space-between; align-items: center; }
+        .working-hour-item .day { font-weight: 600; color: var(--text-primary); }
+        .working-hour-item .time { color: var(--text-muted); font-size: 0.78rem; }
+        .working-hour-item .wh-bottom-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+
+        .lesson-subject-badge,
+        .lesson-group-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 0.68rem;
+            padding: 2px 8px;
+            border-radius: 12px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            color: var(--text-secondary);
+        }
+
+        /* ⭐ O'QUVCHILAR */
+        .student-list-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 14px;
+            border-bottom: 1px solid var(--border-color);
+            cursor: pointer;
+            transition: var(--transition);
+            border-radius: 6px;
+        }
+
+        .student-list-item:hover { background: var(--bg-hover); }
+        .student-list-item:last-child { border-bottom: none; }
+        .student-list-item .name { font-weight: 500; color: var(--text-primary); }
+        .student-list-item .name i { margin-right: 8px; color: var(--text-muted); }
+
+        /* ⭐═══════════════════════════════════════════════════════════
+           TO'LOVLAR SCROLL - ASOSIY QISM
+           ⭐═══════════════════════════════════════════════════════════ */
+        #teacherPaymentsList {
+            max-height: 400px;
+            overflow: hidden;
+        }
+
+        .payments-scroll-container {
+            max-height: 320px;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding-right: 8px;
+            margin-top: 8px;
+        }
+
+        .payments-scroll-container::-webkit-scrollbar { width: 6px; }
+        .payments-scroll-container::-webkit-scrollbar-track { background: var(--bg-hover); border-radius: 10px; }
+        .payments-scroll-container::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 10px; }
+        .payments-scroll-container::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+
+        /* ⭐ To'lov elementi */
+        .payment-item-full {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 14px;
+            border-bottom: 1px solid var(--border-color);
+            transition: var(--transition);
+            gap: 12px;
+        }
+
+        .payment-item-full:hover { background: var(--bg-hover); border-radius: 6px; }
+        .payment-item-full:last-child { border-bottom: none; }
+
+        .payment-item-full .payment-info {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .payment-item-full .payment-name {
+            font-weight: 600;
+            color: var(--text-primary);
+            font-size: 0.9rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .payment-item-full .payment-date {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-wrap: wrap;
+        }
+
+        .payment-item-full .payment-date i { font-size: 0.65rem; }
+
+        .payment-item-full .payment-amount-box {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+
+        .payment-item-full .payment-amount {
+            font-weight: 700;
+            color: var(--color-success);
+            font-size: 0.95rem;
+            white-space: nowrap;
+        }
+
+        .payment-item-full .payment-status-badge {
+            font-size: 0.65rem;
+            padding: 2px 8px;
+            border-radius: 10px;
+            white-space: nowrap;
+        }
+
+        .payments-scroll-hint {
+            text-align: center;
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            padding: 8px 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            border-top: 1px solid var(--border-color);
+            margin-top: 8px;
+        }
+
+        /* ⭐ ATTENDANCE FILTER */
+        .attendance-filter {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+            padding: 12px 16px;
+            background: var(--bg-hover);
+            border-radius: 10px;
+        }
+
+        .attendance-filter label { font-weight: 500; font-size: 0.85rem; color: var(--text-secondary); }
+
+        .attendance-filter input[type="date"] {
+            padding: 8px 14px;
+            border: 2px solid var(--border-color);
+            border-radius: 8px;
+            font-size: 0.85rem;
+            background: var(--bg-input);
+            color: var(--text-primary);
+            outline: none;
+            transition: var(--transition);
+        }
+
+        .attendance-filter input[type="date"]:focus { border-color: var(--border-focus); box-shadow: var(--shadow-focus); }
+
+        .attendance-filter .btn-filter {
+            padding: 8px 18px;
+            background: var(--color-purple);
+            color: #fff;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.8rem;
+            cursor: pointer;
+            transition: var(--transition);
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .attendance-filter .btn-filter:hover { opacity: 0.85; }
+
+        .history-item-slim {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 10px 14px;
+            border-bottom: 1px solid var(--border-color);
+        }
+
+        .history-item-slim:last-child { border-bottom: none; }
+        .history-item-slim .left .name { font-weight: 500; color: var(--text-primary); }
+        .history-item-slim .left .meta { font-size: 0.7rem; color: var(--text-muted); margin-left: 8px; }
+
+        .empty-state {
+            text-align: center;
+            padding: 24px 16px;
+            color: var(--text-muted);
+        }
+
+        .empty-state i { font-size: 2rem; display: block; margin-bottom: 8px; opacity: 0.3; }
+
+        .description-text {
+            padding: 12px 16px;
+            background: var(--bg-hover);
+            border-radius: 8px;
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            line-height: 1.6;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .theme-toggle { display: none !important; }
+
+        /* ⭐ MOBILE */
+        @media (max-width: 768px) {
+            .top-header { gap: 8px; }
+            .header-left { gap: 8px; }
+            .header-left h2 { font-size: 0.92rem; }
+            .header-left h2 i { display: none; }
+            .header-left .text-muted { display: none; }
+            .header-right { gap: 8px; }
+            .header-right .user-info { display: none; }
+            .profile-container { padding: 12px 16px; }
+            .profile-header-card { flex-direction: column; text-align: center; padding: 20px; }
+            .profile-avatar-large { width: 72px; height: 72px; font-size: 1.8rem; }
+            .stats-grid-3 { grid-template-columns: 1fr; padding: 16px; }
+            .salary-grid { grid-template-columns: 1fr; }
+            .salary-item.full-width { grid-column: 1; }
+            .working-hours-grid { grid-template-columns: 1fr; }
+            .section-card { padding: 16px; }
+            .attendance-filter { flex-direction: column; align-items: stretch; }
+            .theme-toggle-header { width: 34px; height: 34px; font-size: 0.85rem; }
+            
+            #teacherPaymentsList .payments-scroll-container { max-height: 250px; }
+            .payment-item-full { flex-direction: column; align-items: flex-start; }
+            .payment-item-full .payment-amount-box {
+                align-items: flex-start;
+                width: 100%;
+                flex-direction: row;
+                justify-content: space-between;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-brand">
+                <div class="brand-icon"><i class="fas fa-crown"></i></div>
+                <div class="brand-text">
+                    <span class="brand-name">Admin Customer</span>
+                    <span class="brand-version">v1.0</span>
+                </div>
+            </div>
+            <nav class="sidebar-nav">
+                <a href="dashboard.html" class="nav-link"><i class="fas fa-chart-pie"></i> <span data-i18n="dashboard">Dashboard</span></a>
+                <a href="teachers.html" class="nav-link"><i class="fas fa-chalkboard-teacher"></i> <span data-i18n="teachers">O'qituvchilar</span></a>
+                <a href="students.html" class="nav-link"><i class="fas fa-graduation-cap"></i> <span data-i18n="students">O'quvchilar</span></a>
+                <a href="payments.html" class="nav-link"><i class="fas fa-money-bill"></i> <span data-i18n="payments">To'lovlar</span></a>
+                <a href="attendance.html" class="nav-link"><i class="fas fa-calendar-check"></i> <span data-i18n="attendance">Davomat</span></a>
+                <a href="reports.html" class="nav-link"><i class="fas fa-file-alt"></i> <span data-i18n="reports">Hisobotlar</span></a>
+                <a href="subjects.html" class="nav-link"><i class="fas fa-book"></i> <span data-i18n="subjects">Fanlar</span></a>
+                <a href="all.html" class="nav-link"><i class="fas fa-th-list"></i> <span data-i18n="all">Barchasi</span></a>
+                <a href="settings.html" class="nav-link"><i class="fas fa-cog"></i> <span data-i18n="settings">Sozlamalar</span></a>
+            </nav>
+            <div class="sidebar-footer">
+                <button id="logoutBtn" class="btn-logout"><i class="fas fa-sign-out-alt"></i> <span data-i18n="logout">Chiqish</span></button>
+            </div>
+        </aside>
+        <div class="sidebar-overlay" id="sidebarOverlay"></div>
+        <div class="header-divider" id="headerDivider"></div>
+
+        <main class="main-content">
+            <header class="top-header">
+                <div class="header-left">
+                    <button id="backButton" class="back-button" onclick="window.location.href='teachers.html'" title="Orqaga">
+                        <i class="fas fa-arrow-left"></i>
+                    </button>
+                    <div>
+                        <h2><i class="fas fa-chalkboard-teacher"></i> <span data-i18n="teacher_profile">O'qituvchi profili</span></h2>
+                        <p class="text-muted" id="teacherProfileName">O'qituvchi ma'lumotlari</p>
+                    </div>
+                </div>
+                <div class="header-right">
+                    <button class="theme-toggle-header" id="themeToggleHeader" aria-label="Toggle theme">
+                        <i class="fas fa-moon moon-icon"></i>
+                        <i class="fas fa-sun sun-icon"></i>
+                    </button>
+                    <div class="user-profile">
+                        <div class="user-avatar"><span id="userInitial">A</span></div>
+                        <div class="user-info">
+                            <p class="user-name" id="userName">Admin</p>
+                            <p class="user-role text-muted">Admin Customer</p>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <div class="profile-container" id="profileContainer">
+                <div class="profile-header-card">
+                    <div class="profile-avatar-large" id="teacherAvatar">A</div>
+                    <div class="profile-info">
+                        <h2 id="teacherFullName">-</h2>
+                        <p class="text-muted" id="teacherEmail">-</p>
+                        <p class="text-muted" id="teacherPhone" style="font-size:0.8rem;"><i class="fas fa-phone"></i> -</p>
+                        <div class="profile-badges">
+                            <span class="badge-item" id="teacherStatus"><i class="fas fa-circle" style="color:#34c759;"></i> Faol</span>
+                            <span class="badge-item" id="teacherSubject"><i class="fas fa-book"></i> -</span>
+                            <span class="badge-item" id="teacherGenderBadge">-</span>
+                            <span class="badge-item"><i class="fas fa-users"></i> <span id="teacherStudentCount">0</span> o'quvchi</span>
+                            <span class="badge-item"><i class="fas fa-calendar"></i> Qo'shilgan: <span id="teacherJoined">-</span></span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="stats-grid-3">
+                    <div class="stat-item-center">
+                        <div class="stat-number" id="statStudents">0</div>
+                        <div class="stat-label"><i class="fas fa-users"></i> O'quvchilar</div>
+                    </div>
+                    <div class="stat-item-center">
+                        <div class="stat-number" id="statAge">-</div>
+                        <div class="stat-label"><i class="fas fa-calendar"></i> Yosh</div>
+                    </div>
+                    <div class="stat-item-center">
+                        <div class="stat-number" id="statStatus">-</div>
+                        <div class="stat-label"><i class="fas fa-circle"></i> Holati</div>
+                    </div>
+                </div>
+
+                <div class="section-card">
+                    <div class="section-title">
+                        <i class="fas fa-money-bill-wave"></i> Maosh ma'lumotlari
+                        <span class="sub-text">(Oylik asosida)</span>
+                    </div>
+                    <div class="salary-grid">
+                        <div class="salary-item border-blue">
+                            <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg></span>
+                            <div class="info">
+                                <div class="label">Oylik maosh</div>
+                                <div class="value color-blue" id="teacherMonthlySalaryDisplay">0 so'm</div>
+                            </div>
+                        </div>
+                        <div class="salary-item border-green">
+                            <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg></span>
+                            <div class="info">
+                                <div class="label">To'langan</div>
+                                <div class="value color-green" id="teacherTotalPaidDisplay">0 so'm</div>
+                            </div>
+                        </div>
+                        <div class="salary-item border-orange">
+                            <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg></span>
+                            <div class="info">
+                                <div class="label">Qolgan qarz</div>
+                                <div class="value color-orange" id="teacherRemainingDisplay">0 so'm</div>
+                            </div>
+                        </div>
+                        <div class="salary-item border-purple">
+                            <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg></span>
+                            <div class="info">
+                                <div class="label">Yillik maosh</div>
+                                <div class="value color-purple" id="teacherYearlySalaryDisplay">0 so'm</div>
+                            </div>
+                        </div>
+                        <div class="salary-item border-red full-width">
+                            <span class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"></circle><path d="M18.09 10.37A6 6 0 1 1 10.34 18"></path><path d="M7 6h1v4"></path><path d="m16.71 13.88.7.71-2.82 2.82"></path></svg></span>
+                            <div class="info">
+                                <div class="label">Kunlik maosh (30 kun)</div>
+                                <div class="value color-red" id="teacherDailySalaryDisplay">0 so'm</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="section-card">
+                    <div class="section-title">
+                        <i class="fas fa-align-left"></i> Qisqacha ma'lumot
+                    </div>
+                    <div id="teacherDescription" class="description-text">
+                        <span class="text-muted">Ma'lumot kiritilmagan</span>
+                    </div>
+                </div>
+
+                <div class="section-card">
+                    <div class="section-title">
+                        <i class="fas fa-clock"></i> Ish vaqtlari
+                        <span class="sub-text">(Haftalik jadval — fan va guruh bilan)</span>
+                    </div>
+                    <div id="teacherWorkingHours" class="working-hours-grid">
+                        <div class="empty-state">
+                            <i class="fas fa-clock"></i>
+                            <p>Ish vaqtlari belgilanmagan</p>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:16px;margin-top:12px;font-size:0.8rem;color:var(--text-muted);flex-wrap:wrap;">
+                        <span><i class="fas fa-calendar-day"></i> Dars kunlari: <strong id="teacherDailyLessons">0 kun</strong></span>
+                        <span><i class="fas fa-clock"></i> Haftalik jami soat: <strong id="teacherLessonDuration">0:00 soat</strong></span>
+                    </div>
+                </div>
+
+                <div class="section-card">
+                    <div class="section-title">
+                        <i class="fas fa-users"></i> O'quvchilar ro'yxati
+                        <span class="sub-text">(Jami: <span id="studentCountBadge">0</span> ta)</span>
+                    </div>
+                    <div id="studentsList">
+                        <div class="empty-state">
+                            <i class="fas fa-user-graduate"></i>
+                            <p>O'quvchilar mavjud emas</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ⭐ TO'LOVLAR -->
+                <div class="section-card">
+                    <div class="section-title">
+                        <i class="fas fa-money-bill-wave"></i> To'lovlar
+                        <span class="sub-text">(Jami: <span id="teacherTotalSalaryDisplay2">0 so'm</span>)</span>
+                    </div>
+                    <div id="teacherPaymentsList">
+                        <div class="empty-state">
+                            <i class="fas fa-money-bill"></i>
+                            <p>To'lovlar mavjud emas</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="section-card">
+                    <div class="section-title">
+                        <i class="fas fa-calendar-check"></i> Davomat tarixi
+                        <span class="sub-text">(Kunni tanlang)</span>
+                    </div>
+
+                    <div class="attendance-filter">
+                        <label for="attendanceDateFilter"><i class="fas fa-calendar-day"></i> Sana:</label>
+                        <input type="date" id="attendanceDateFilter" />
+                        <button class="btn-filter" id="filterAttendanceBtn">
+                            <i class="fas fa-search"></i> Ko'rish
+                        </button>
+                        <button class="btn-filter" id="resetAttendanceBtn" style="background:var(--bg-hover);color:var(--text-primary);">
+                            <i class="fas fa-undo"></i> Bugun
+                        </button>
+                    </div>
+
+                    <div id="teacherAttendanceList">
+                        <div class="empty-state">
+                            <i class="fas fa-calendar"></i>
+                            <p>Davomat ma'lumotlari mavjud emas</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        window.__API_BASE_URL__ = 'https://cludecustomerbackend.onrender.com';
+    </script>
+    <script src="js/api.js"></script>
+    <script src="js/auth.js"></script>
+    <script src="js/theme.js"></script>
+    <script src="js/i18n.js"></script>
+    <script src="js/utils.js"></script>
+    <script src="js/teacher-profile.js"></script>
+</body>
+</html>

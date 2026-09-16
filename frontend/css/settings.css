@@ -1,0 +1,335 @@
+/* ============================================================
+   SETTINGS - QURILMALAR (SESSIONS) STYLES
+   Loyiha: Admin-Customer Frontend
+   Fayl: css/settings.css
+   ============================================================ */
+
+/* ============================================================
+   DEVICES (SESSIONS)
+   ============================================================ */
+
+.device-card {
+    background: var(--bg-hover);
+    border-radius: var(--radius-sm);
+    padding: 14px 18px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border-color);
+    transition: all 0.3s ease;
+}
+
+.device-card:hover {
+    border-color: var(--text-muted);
+}
+
+.device-card.current {
+    border-color: #007aff;
+    background: var(--bg-active);
+}
+
+/* ============================================================
+   DEVICE HEADER
+   ============================================================ */
+.device-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.device-icon {
+    font-size: 1.4rem;
+    width: 40px;
+    text-align: center;
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+
+.device-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.device-name {
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.badge-current {
+    font-size: 0.6rem;
+    background: #007aff;
+    color: white;
+    padding: 1px 10px;
+    border-radius: 10px;
+    font-weight: 500;
+}
+
+.device-details {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.device-details .device-app {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.device-details .device-location {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* ============================================================
+   DEVICE ACTIONS
+   ============================================================ */
+.device-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.btn-rename,
+.btn-terminate {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 0.85rem;
+    transition: all 0.3s ease;
+    color: var(--text-muted);
+}
+
+.btn-rename:hover {
+    background: var(--bg-active);
+    color: var(--text-primary);
+}
+
+.btn-terminate:hover {
+    background: #fef2f2;
+    color: var(--color-danger);
+}
+
+[data-theme="dark"] .btn-terminate:hover {
+    background: #3a1a1a;
+    color: #ff3b30;
+}
+
+/* ============================================================
+   DEVICE FOOTER
+   ============================================================ */
+.device-footer {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-color);
+    font-size: 0.7rem;
+    color: var(--text-muted);
+}
+
+.device-footer span {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.device-footer .device-time {
+    color: var(--text-muted);
+}
+
+.device-footer .device-ip {
+    color: var(--text-muted);
+}
+
+.device-footer .device-mac {
+    color: var(--text-muted);
+}
+
+/* ============================================================
+   DEVICE DIVIDER
+   ============================================================ */
+.device-divider {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 16px 0 12px 0;
+    padding: 8px 0;
+    border-top: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--border-color);
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.btn-terminate-all {
+    background: none;
+    border: 1px solid var(--color-danger);
+    color: var(--color-danger);
+    padding: 4px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.7rem;
+    transition: all 0.3s ease;
+}
+
+.btn-terminate-all:hover {
+    background: var(--color-danger);
+    color: white;
+}
+
+/* ============================================================
+   DEVICE FOOTER NOTE
+   ============================================================ */
+.device-footer-note {
+    margin-top: 16px;
+    padding: 12px 16px;
+    background: var(--bg-hover);
+    border-radius: var(--radius-sm);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* ============================================================
+   EMPTY STATE
+   ============================================================ */
+.devices-empty {
+    text-align: center;
+    padding: 30px 20px;
+    color: var(--text-muted);
+}
+
+.devices-empty i {
+    font-size: 2.5rem;
+    display: block;
+    margin-bottom: 12px;
+    opacity: 0.3;
+}
+
+/* ============================================================
+   RESPONSIVE
+   ============================================================ */
+@media (max-width: 768px) {
+    .device-header {
+        flex-wrap: wrap;
+    }
+
+    .device-actions {
+        margin-left: auto;
+    }
+
+    .device-footer {
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .device-divider {
+        flex-direction: column;
+        gap: 8px;
+        align-items: stretch;
+        text-align: center;
+    }
+
+    .device-details {
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .device-card {
+        padding: 12px 14px;
+    }
+
+    .device-name {
+        font-size: 0.8rem;
+    }
+
+    .device-icon {
+        font-size: 1.2rem;
+        width: 32px;
+    }
+}
+
+@media (max-width: 480px) {
+    .device-card {
+        padding: 10px 12px;
+    }
+
+    .device-footer {
+        font-size: 0.6rem;
+        gap: 2px;
+    }
+
+    .device-actions .btn-rename,
+    .device-actions .btn-terminate {
+        padding: 2px 6px;
+        font-size: 0.7rem;
+    }
+
+    .badge-current {
+        font-size: 0.5rem;
+        padding: 1px 6px;
+    }
+
+    .device-divider {
+        font-size: 0.7rem;
+        padding: 6px 0;
+    }
+
+    .btn-terminate-all {
+        font-size: 0.6rem;
+        padding: 3px 10px;
+    }
+}
+
+/* ============================================================
+   DARK THEME
+   ============================================================ */
+[data-theme="dark"] .device-card {
+    background: var(--bg-hover);
+    border-color: var(--border-color);
+}
+
+[data-theme="dark"] .device-card.current {
+    border-color: #4a9aff;
+    background: #1a2a4a;
+}
+
+[data-theme="dark"] .badge-current {
+    background: #4a9aff;
+}
+
+[data-theme="dark"] .device-footer {
+    border-top-color: var(--border-color);
+}
+
+[data-theme="dark"] .device-divider {
+    border-top-color: var(--border-color);
+    border-bottom-color: var(--border-color);
+}
+
+[data-theme="dark"] .device-footer-note {
+    background: var(--bg-hover);
+}
+
+[data-theme="dark"] .btn-terminate-all {
+    border-color: #ff6b6b;
+    color: #ff6b6b;
+}
+
+[data-theme="dark"] .btn-terminate-all:hover {
+    background: #ff6b6b;
+    color: white;
+}
