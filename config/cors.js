@@ -15,6 +15,9 @@ const ALLOWED_ORIGINS = [
     'https://cludecustomerbackend.ethiodeploy.app',
     'https://cludemaincrm.vercel.app',
 
+    // Backend va admin domenlar
+    'https://cludemainbackend.onrender.com',
+
     // Local development
     'http://localhost:3000',
     'http://localhost:5000',

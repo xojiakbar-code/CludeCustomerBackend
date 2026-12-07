@@ -104,7 +104,7 @@ async function getAdminSettings(userId) {
                 });
             }
 
-            const baseUrl = process.env.BASE_URL || 'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev';
+            const baseUrl = process.env.BASE_URL || 'https://cludecustomerbackend.onrender.com';
             const webhookResult = await telegramBot.setupWebhookForBot(token, baseUrl);
 
             // ❗ TUZATILDI: telegramSettings — bitta object, eskisini olib yangilaymiz

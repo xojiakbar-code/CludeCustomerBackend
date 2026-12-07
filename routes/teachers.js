@@ -73,9 +73,6 @@ function toClient(row) {
         fullname: pick(row, 'fullname', 'fullName') || '',
         birthDate: pick(row, 'birthdate', 'birthDate') || '',
         workingHours: pick(row, 'workinghours', 'workingHours') || '0:00',
-        salaryType: pick(row, 'salarytype', 'salaryType') || 'monthly',
-        paymentTiming: pick(row, 'paymenttiming', 'paymentTiming') || 'end',
-        workStartDate: pick(row, 'workstartdate', 'workStartDate') || pick(row, 'createdat', 'createdAt') || null,
         createdAt: pick(row, 'createdat', 'createdAt') || null,
         updatedAt: pick(row, 'updatedat', 'updatedAt') || null
     };
@@ -130,7 +127,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
             const tid = String(rowId(t));
             const students = (allStudents || []).filter(s => String(teacherIdOf(s)) === tid);
             const groups = (allGroups || []).filter(g => String(teacherIdOf(g)) === tid);
-            const pays = (allPays || []).filter(p => String(teacherIdOf(p)) === tid && (p.status || '') === 'paid' && (p.paymenttype || p.paymentType) === 'teacher_salary');
+            const pays = (allPays || []).filter(p => String(teacherIdOf(p)) === tid && (p.status || '') === 'paid');
 
             const totalPaid = (pays || []).reduce((s, p) => s + (p.amount || 0), 0);
 
@@ -254,7 +251,7 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
 
         const students = (allStudents || []).filter(s => String(teacherIdOf(s)) === String(id));
-        const payments = (allPayments || []).filter(p => String(teacherIdOf(p)) === String(id) && (p.status || '') === 'paid' && (p.paymenttype || p.paymentType) === 'teacher_salary');
+        const payments = (allPayments || []).filter(p => String(teacherIdOf(p)) === String(id) && (p.status || '') === 'paid');
         const groups = (allGroups || []).filter(g => String(teacherIdOf(g)) === String(id) && (g.status || '') === 'active');
 
         students.forEach(s => delete s.password);
@@ -281,7 +278,7 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
 // ============================================================
 router.post('/', authAdminCustomer, async (req, res) => {
     try {
-        const { fullName, email, password, phone, subject, gender, description, birthDate, salary, status, workingHours, lessons, salaryType, paymentTiming, workStartDate } = req.body;
+        const { fullName, email, password, phone, subject, gender, description, birthDate, salary, status, workingHours, lessons } = req.body;
         const userId = req.userId;
 
         if (!fullName || !email || !password) {
@@ -307,9 +304,6 @@ router.post('/', authAdminCustomer, async (req, res) => {
             description: description || '',
             birthdate: birthDate || null,
             salary: Number(salary) || 0,
-            salarytype: salaryType === 'daily' ? 'daily' : 'monthly',
-            paymenttiming: paymentTiming === 'advance' ? 'advance' : 'end',
-            workstartdate: (workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : new Date().toISOString(),
             workinghours: workingHours || '0:00',
             admincustomerid: userId,
             students: [],
@@ -338,7 +332,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { fullName, email, phone, subject, gender, description, birthDate, salary, status, password, workingHours, lessons, salaryType, paymentTiming, workStartDate } = req.body;
+        const { fullName, email, phone, subject, gender, description, birthDate, salary, status, password, workingHours, lessons } = req.body;
 
         if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
         const teacher = await getTeacher(id, userId);
@@ -359,11 +353,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             description: description !== undefined ? description : (teacher.description || ''),
             birthdate: birthDate !== undefined ? (birthDate || null) : (pick(teacher, 'birthdate', 'birthDate') || null),
             salary: (salary !== undefined && salary !== null) ? (Number(salary) || 0) : (teacher.salary || 0),
-            salarytype: salaryType !== undefined ? (salaryType === 'daily' ? 'daily' : 'monthly') : (pick(teacher, 'salarytype', 'salaryType') || 'monthly'),
-            paymenttiming: paymentTiming !== undefined ? (paymentTiming === 'advance' ? 'advance' : 'end') : (pick(teacher, 'paymenttiming', 'paymentTiming') || 'end'),
-            workstartdate: workStartDate !== undefined
-                ? ((workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : (pick(teacher, 'workstartdate', 'workStartDate') || pick(teacher, 'createdat', 'createdAt') || new Date().toISOString()))
-                : (pick(teacher, 'workstartdate', 'workStartDate') || pick(teacher, 'createdat', 'createdAt') || null),
+            status: status || teacher.status,
             workinghours: workingHours || pick(teacher, 'workinghours', 'workingHours') || '0:00',
             updatedat: new Date().toISOString()
         };

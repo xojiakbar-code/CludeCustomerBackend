@@ -93,11 +93,8 @@ function outStudent(s) {
     const totalXP = Number(pick(s, 'totalxp', 'totalXP')) || 0;
     const lessonCount = Number(pick(s, 'lessoncount', 'lessonCount')) || 0;
     const workingHours = pick(s, 'workinghours', 'workingHours') || '0:00';
-    const salaryType = pick(s, 'salarytype', 'salaryType') || 'monthly';
-    const paymentTiming = pick(s, 'paymenttiming', 'paymentTiming') || 'end';
     const createdAt = pick(s, 'createdat', 'createdAt');
     const updatedAt = pick(s, 'updatedat', 'updatedAt');
-    const workStartDate = pick(s, 'workstartdate', 'workStartDate') || createdAt;
 
     return {
         ...c,
@@ -125,12 +122,10 @@ function outStudent(s) {
         lessoncount: lessonCount,
         workingHours,
         workinghours: workingHours,
-        salaryType,
-        salarytype: salaryType,
-        paymentTiming,
-        paymenttiming: paymentTiming,
-        workStartDate,
-        workstartdate: workStartDate
+        createdAt,
+        createdat: createdAt,
+        updatedAt,
+        updatedat: updatedAt
     };
 }
 
@@ -201,7 +196,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const { data: allPays } = await supabase.from('payments').select('*').limit(1000);
         const paidMap = {};
         (allPays || [])
-            .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId) && p.status === 'paid' && (p.paymenttype || p.paymentType || 'student_fee') !== 'teacher_salary')
+            .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId) && p.status === 'paid')
             .forEach(p => {
                 const k = String(pick(p, 'studentid', 'studentId'));
                 paidMap[k] = (paidMap[k] || 0) + (Number(p.amount) || 0);
@@ -351,7 +346,7 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         const teacher = await getTeacherOfStudent(student, userId);
 
         const { data: allPays } = await supabase.from('payments').select('*').limit(1000);
-        const payments = (allPays || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id) && p.status === 'paid' && (p.paymenttype || p.paymentType || 'student_fee') !== 'teacher_salary');
+        const payments = (allPays || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id) && p.status === 'paid');
         student.totalPaid = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
         const monthlyPayment = parseMoney(pick(student, 'monthlypayment', 'monthlyPayment'));
@@ -390,9 +385,6 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const monthlyRaw = pick(body, 'monthlyPayment', 'monthlypayment', 'monthly_payment', 'monthlyFee');
         const group = body.group;
         const workingHours = pick(body, 'workingHours', 'workinghours');
-        const salaryType = pick(body, 'salaryType', 'salarytype');
-        const paymentTiming = pick(body, 'paymentTiming', 'paymenttiming');
-        const workStartDate = pick(body, 'workStartDate', 'workstartdate');
         const comment = body.comment;
         const extraInfo = pick(body, 'extraInfo', 'extrainfo');
 
@@ -433,9 +425,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
             group: group ? String(group).trim() : 'A',
             totalxp: 0,
             monthlypayment: parseMoney(monthlyRaw),
-            salarytype: salaryType === 'daily' ? 'daily' : 'monthly',
-            paymenttiming: paymentTiming === 'advance' ? 'advance' : 'end',
-            workstartdate: (workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : nowIso,
+            workinghours: workingHours || '0:00',
             comment: comment ? String(comment) : '',
             extrainfo: {
                 address: extraInfo?.address || '',
@@ -497,9 +487,6 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         const group = body.group;
         const status = body.status;
         const workingHours = pick(body, 'workingHours', 'workinghours');
-        const salaryType = pick(body, 'salaryType', 'salarytype');
-        const paymentTiming = pick(body, 'paymentTiming', 'paymenttiming');
-        const workStartDate = pick(body, 'workStartDate', 'workstartdate');
         const comment = body.comment;
         const extraInfo = pick(body, 'extraInfo', 'extrainfo');
         const password = body.password;
@@ -542,11 +529,6 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             monthlypayment: hasMonthly ? parseMoney(monthlyRaw) : parseMoney(pick(student, 'monthlypayment', 'monthlyPayment')),
             status: status || student.status || 'active',
             workinghours: workingHours || student.workinghours || student.workingHours || '0:00',
-            salarytype: salaryType !== undefined ? (salaryType === 'daily' ? 'daily' : 'monthly') : (pick(student, 'salarytype', 'salaryType') || 'monthly'),
-            paymenttiming: paymentTiming !== undefined ? (paymentTiming === 'advance' ? 'advance' : 'end') : (pick(student, 'paymenttiming', 'paymentTiming') || 'end'),
-            workstartdate: workStartDate !== undefined
-                ? ((workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : (pick(student, 'workstartdate', 'workStartDate') || pick(student, 'createdat', 'createdAt') || new Date().toISOString()))
-                : (pick(student, 'workstartdate', 'workStartDate') || pick(student, 'createdat', 'createdAt') || null),
             comment: comment !== undefined && comment !== null ? String(comment) : (student.comment || ''),
             extrainfo: {
                 address: extraInfo?.address ?? oldExtra.address ?? '',

@@ -281,10 +281,7 @@ function toClientStaffPayment(row, staff) {
         createdAt: pick(row, 'createdat', 'createdAt'),
         createdat: pick(row, 'createdat', 'createdAt'),
         updatedAt: pick(row, 'updatedat', 'updatedAt'),
-        updatedat: pick(row, 'updatedat', 'updatedAt'),
-        salaryType: pick(row, 'salarytype', 'salaryType') || 'monthly',
-        paymentTiming: pick(row, 'paymenttiming', 'paymentTiming') || 'end',
-        workStartDate: pick(row, 'workstartdate', 'workStartDate') || pick(row, 'createdat', 'createdAt') || null
+        updatedat: pick(row, 'updatedat', 'updatedAt')
     };
 }
 
@@ -317,9 +314,6 @@ function toClient(row) {
         workDays: pick(row, 'workdays', 'workDays') || [],
         paidAmount: pick(row, 'paidamount', 'paidAmount') || 0,
         lastPayment: pick(row, 'lastpayment', 'lastPayment') || null,
-        salaryType: pick(row, 'salarytype', 'salaryType') || 'monthly',
-        paymentTiming: pick(row, 'paymenttiming', 'paymentTiming') || 'end',
-        workStartDate: pick(row, 'workstartdate', 'workStartDate') || pick(row, 'createdat', 'createdAt') || null,
         createdAt: pick(row, 'createdat', 'createdAt') || null,
         updatedAt: pick(row, 'updatedat', 'updatedAt') || null
     };
@@ -479,7 +473,7 @@ router.get('/:id/attendance', authAdminCustomer, async (req, res) => {
             if (dateTo && String(a.date).split('T')[0] > String(dateTo).split('T')[0]) return false;
             if (!date && !dateFrom && !dateTo) {
                 const thirtyDaysAgo = new Date();
-                thirtyDaysAgo.setDate(thirtyDaysago.getDate() - 30);
+                thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
                 if (new Date(a.date) < thirtyDaysAgo) return false;
             }
             return true;
@@ -785,8 +779,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const {
             fullName, position, phone, salary, status, gender,
             birthDate, description, workDays,
-            botToken, channelId, botPassword,
-            salaryType, paymentTiming, workStartDate
+            botToken, channelId, botPassword
         } = req.body;
 
         const parsedSalary = Number(salary);
@@ -844,11 +837,6 @@ router.post('/', authAdminCustomer, async (req, res) => {
             birthdate: birthDate || null,
             description: description || '',
             workdays: workDays || [],
-            salarytype: salaryType !== undefined ? (salaryType === 'daily' ? 'daily' : 'monthly') : (pick(existing, 'salarytype', 'salaryType') || 'monthly'),
-            paymenttiming: paymentTiming !== undefined ? (paymentTiming === 'advance' ? 'advance' : 'end') : (pick(existing, 'paymenttiming', 'paymentTiming') || 'end'),
-            workstartdate: workStartDate !== undefined
-                ? ((workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : (pick(existing, 'workstartdate', 'workStartDate') || pick(existing, 'createdat', 'createdAt') || new Date().toISOString()))
-                : (pick(existing, 'workstartdate', 'workStartDate') || pick(existing, 'createdat', 'createdAt') || null),
             admincustomerid: userId,
             paidamount: 0,
             lastpayment: null,
@@ -907,11 +895,6 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             birthdate: birthDate !== undefined ? birthDate : pick(existing, 'birthdate', 'birthDate') || null,
             description: description !== undefined ? description : existing.description || '',
             workdays: workDays !== undefined ? workDays : pick(existing, 'workdays', 'workDays') || [],
-            salarytype: salaryType !== undefined ? (salaryType === 'daily' ? 'daily' : 'monthly') : (pick(existing, 'salarytype', 'salaryType') || 'monthly'),
-            paymenttiming: paymentTiming !== undefined ? (paymentTiming === 'advance' ? 'advance' : 'end') : (pick(existing, 'paymenttiming', 'paymentTiming') || 'end'),
-            workstartdate: workStartDate !== undefined
-                ? ((workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : (pick(existing, 'workstartdate', 'workStartDate') || pick(existing, 'createdat', 'createdAt') || new Date().toISOString()))
-                : (pick(existing, 'workstartdate', 'workStartDate') || pick(existing, 'createdat', 'createdAt') || null),
             updatedat: new Date().toISOString()
         };
 
