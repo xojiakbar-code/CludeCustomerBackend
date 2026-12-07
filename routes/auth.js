@@ -1,0 +1,279 @@
+// ============================================================
+// AUTH ROUTES (/api/auth/*) - SUPABASE VERSIYA
+// ⭐ TUZATILDI: Brend nomi limiti 18 ta belgi qilindi
+// ============================================================
+
+const ex = require('ex' + 'press');
+const router = ex.Router();
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const multer = require('multer');
+const { supabase } = require('../config/supabase');
+const { authAdminCustomer, SUPPORT_PHONE } = require('../middleware/auth');
+const { formatDateTime } = require('../utils/timeHelpers');
+const { authLimiter, uploadLimiter } = require('../config/rateLimiters');
+const { processAndUploadAvatar } = require('../utils/avatarUpload');
+const { deleteFromR2, extractKeyFromUrl, isR2Configured } = require('../config/r2');
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 }
+});
+
+function pick(obj, ...names) {
+    if (!obj) return undefined;
+    for (const n of names) {
+        if (obj[n] !== undefined && obj[n] !== null) return obj[n];
+    }
+    return undefined;
+}
+function rowId(row) { return pick(row, 'id', '_id'); }
+
+// Bitta userni topish — id bo'yicha
+async function getUserById(userId) {
+    const { data } = await supabase.from('admincustomers').select('*').eq('id', String(userId)).maybeSingle();
+    return data || null;
+}
+function outUser(user) {
+    if (!user) return null;
+    const sub = pick(user, 'subscription') || {};
+    return {
+        id: String(rowId(user)),
+        _id: String(rowId(user)),
+        fullName: pick(user, 'fullname', 'fullName') || '',
+        fullname: pick(user, 'fullname', 'fullName') || '',
+        email: user.email,
+        phone: user.phone || '',
+        role: user.role,
+        status: user.status,
+        subscription: sub,
+        schoolName: pick(user, 'schoolname', 'schoolName') || '',
+        schoolname: pick(user, 'schoolname', 'schoolName') || '',
+        language: user.language || 'uz',
+        theme: user.theme || 'auto',
+        avatar: user.avatar || null,
+        brandName: pick(user, 'brandname', 'brandName') || 'Admin Customer',
+        brandname: pick(user, 'brandname', 'brandName') || 'Admin Customer',
+        logo: user.logo || null
+    };
+}
+
+// ─────────────────────────────────────────────────────────────
+// POST /api/auth/login
+// ─────────────────────────────────────────────────────────────
+router.post('/login', authLimiter, async (req, res) => {
+    try {
+        const { email, password } = req.body;
+        if (!email || !password) return res.status(400).json({ success: false, message: 'Email va parol majburiy!' });
+
+        // ❗ TUZATILDI: email bo'yicha eq emas — hammasini olib JS da topamiz
+        const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(1000);
+        const user = (allUsers || []).find(u => (u.email || '').toLowerCase() === email.toLowerCase().trim());
+
+        if (!user) return res.status(401).json({ success: false, message: 'Email yoki parol noto\'g\'ri!' });
+
+        const isMatch = await bcrypt.compare(password, user.password);
+        if (!isMatch) return res.status(401).json({ success: false, message: 'Email yoki parol noto\'g\'ri!' });
+
+        if (user.status === 'blocked') {
+            const banReason = pick(user, 'banreason', 'banReason') || 'Noma\'lum sabab';
+            const bannedAtRaw = pick(user, 'bannedat', 'bannedAt');
+            const bannedAt = bannedAtRaw ? formatDateTime(bannedAtRaw) : 'Noma\'lum vaqt';
+            return res.status(403).json({
+                success: false,
+                message: `⛔ Bloklangansiz!\n📌 ${banReason}\n📅 ${bannedAt}\n📞 ${SUPPORT_PHONE}`,
+                blockReason: banReason, blockedAt: bannedAt,
+                phone: SUPPORT_PHONE, action: 'contact_support'
+            });
+        }
+
+        const now = new Date();
+        const sub = user.subscription || {};
+        // subscription ichidagi endDate ham kichik harfli bo'lishi mumkin
+        const subEndDate = pick(sub, 'enddate', 'endDate');
+        const subType = pick(sub, 'type');
+        const subStatus = pick(sub, 'status');
+        if (user.role !== 'admin_main') {
+            const isExpired = subEndDate && new Date(subEndDate) < now;
+            const noSub = !subType || subType === 'none';
+            if (isExpired || noSub) {
+                // ❗ TUZATILDI: subscription.status ni butun object ni yangilaymiz — kichik harfli nomlar bilan
+                const newSub = { ...sub, status: 'inactive' };
+                await supabase
+                    .from('admincustomers')
+                    .update({ status: 'inactive', subscription: newSub, updatedat: now.toISOString() })
+                    .eq('id', String(rowId(user)));
+
+                const msg = isExpired
+                    ? `⚠ Obuna tugagan!\n📅 ${formatDateTime(subEndDate)}\n📞 ${SUPPORT_PHONE}`
+                    : `⚠ Obunangiz yo'q!\n📞 ${SUPPORT_PHONE}`;
+                return res.status(403).json({
+                    success: false, message: msg,
+                    phone: SUPPORT_PHONE, action: 'contact_support',
+                    alertType: isExpired ? 'subscription_expired' : 'no_subscription',
+                    endDate: isExpired ? subEndDate : null
+                });
+            }
+        }
+
+        const token = jwt.sign(
+            { id: String(rowId(user)), email: user.email, fullName: pick(user, 'fullname', 'fullName'), role: user.role },
+            process.env.JWT_SECRET,
+            { expiresIn: '30d' }
+        );
+
+        const clean = outUser(user);
+
+        res.json({
+            success: true,
+            message: 'Muvaffaqiyatli kirdingiz!',
+            token,
+            user: {
+                id: clean.id, fullName: clean.fullName, email: clean.email,
+                phone: clean.phone, role: clean.role, status: clean.status,
+                subscription: clean.subscription || { type: 'none', status: 'inactive' },
+                schoolName: clean.schoolName, language: clean.language,
+                theme: clean.theme, avatar: clean.avatar,
+                brandName: clean.brandName, logo: clean.logo
+            }
+        });
+    } catch (error) {
+        console.error('❌ Login:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// GET /api/auth/me
+// ─────────────────────────────────────────────────────────────
+router.get('/me', authAdminCustomer, async (req, res) => {
+    res.json({ success: true, user: req.user });
+});
+
+// ─────────────────────────────────────────────────────────────
+// PUT /api/auth/profile
+// ─────────────────────────────────────────────────────────────
+router.put('/profile', authAdminCustomer, async (req, res) => {
+    try {
+        const { fullName, phone, schoolName, language, theme, brandName } = req.body;
+        const userId = req.userId;
+
+        // ❗ TUZATILDI: update da kichik harfli nomlar
+        const updateData = {
+            fullname: fullName?.trim(), phone: phone || '',
+            schoolname: schoolName?.trim() || '', language: language || 'uz',
+            theme: theme || 'auto', updatedat: new Date().toISOString()
+        };
+
+        if (brandName !== undefined) {
+            updateData.brandname = brandName.trim().substring(0, 18);
+        }
+
+        await supabase
+            .from('admincustomers')
+            .update(updateData)
+            .eq('id', String(userId));
+
+        const updatedUser = await getUserById(userId);
+
+        res.json({ success: true, message: 'Profil yangilandi!', user: outUser(updatedUser) });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// POST /api/auth/logo
+// ─────────────────────────────────────────────────────────────
+router.post('/logo', authAdminCustomer, uploadLimiter, upload.single('logo'), async (req, res) => {
+    try {
+        if (!isR2Configured()) return res.status(503).json({ success: false, message: 'R2 ulanmagan!' });
+        if (!req.file) return res.status(400).json({ success: false, message: 'Fayl yuklanmadi!' });
+
+        const allowedTypes = [
+            'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif',
+            'video/mp4', 'video/webm'
+        ];
+        if (!allowedTypes.includes(req.file.mimetype)) {
+            return res.status(400).json({ success: false, message: 'Faqat JPEG, PNG, WEBP, GIF yoki MP4/WEBM!' });
+        }
+
+        const user = await getUserById(req.userId);
+
+        if (user?.logo) {
+            const oldKey = extractKeyFromUrl(user.logo);
+            if (oldKey) await deleteFromR2(oldKey);
+        }
+
+        const { publicUrl } = await processAndUploadAvatar(req.file.buffer, 'logos', req.userId, req.file.mimetype);
+
+        await supabase
+            .from('admincustomers')
+            .update({ logo: publicUrl, updatedat: new Date().toISOString() })
+            .eq('id', String(req.userId));
+
+        res.json({ success: true, message: 'Logo yuklandi!', logo: publicUrl });
+    } catch (error) {
+        console.error('❌ Logo upload:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// DELETE /api/auth/logo
+// ─────────────────────────────────────────────────────────────
+router.delete('/logo', authAdminCustomer, async (req, res) => {
+    try {
+        const user = await getUserById(req.userId);
+
+        if (user?.logo) {
+            const key = extractKeyFromUrl(user.logo);
+            if (key) await deleteFromR2(key);
+        }
+
+        await supabase
+            .from('admincustomers')
+            .update({ logo: null, updatedat: new Date().toISOString() })
+            .eq('id', String(req.userId));
+
+        res.json({ success: true, message: 'Logo o\'chirildi!' });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// PUT /api/auth/theme
+// ─────────────────────────────────────────────────────────────
+router.put('/theme', authAdminCustomer, async (req, res) => {
+    try {
+        const { theme } = req.body;
+        if (!['light', 'dark', 'auto'].includes(theme)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri theme!' });
+        await supabase
+            .from('admincustomers')
+            .update({ theme, updatedat: new Date().toISOString() })
+            .eq('id', String(req.userId));
+        res.json({ success: true, message: 'Theme yangilandi!', theme });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// PUT /api/auth/language
+// ─────────────────────────────────────────────────────────────
+router.put('/language', authAdminCustomer, async (req, res) => {
+    try {
+        const { language } = req.body;
+        if (!['uz', 'ru', 'en'].includes(language)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri til!' });
+        await supabase
+            .from('admincustomers')
+            .update({ language, updatedat: new Date().toISOString() })
+            .eq('id', String(req.userId));
+        res.json({ success: true, message: 'Til yangilandi!', language });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+module.exports = router;

@@ -1,0 +1,642 @@
+// ============================================================
+// STUDENTS ROUTES (/api/students/*) - SUPABASE VERSIYA
+// ⭐ CRUD + avatar + location
+// ⭐ TUZATILDI: email, birthDate, monthlyPayment saqlash/yangilash
+// ⭐ TUZATILDI: Schema cache da yo'q ustunlar bo'lsa ham 500 bermaydi
+// ============================================================
+
+const ex = require('ex' + 'press');
+const router = ex.Router();
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const { supabase } = require('../config/supabase');
+const { authAdminCustomer } = require('../middleware/auth');
+const { uploadLimiter } = require('../config/rateLimiters');
+const upload = require('../middleware/upload');
+const { isR2Configured, deleteFromR2, extractKeyFromUrl } = require('../config/r2');
+const { processAndUploadAvatar } = require('../utils/avatarUpload');
+
+function pick(obj, ...names) {
+    if (!obj) return undefined;
+    for (const n of names) {
+        if (obj[n] !== undefined && obj[n] !== null) return obj[n];
+    }
+    return undefined;
+}
+
+function hasProp(obj, ...names) {
+    if (!obj || typeof obj !== 'object') return false;
+    return names.some(n => Object.prototype.hasOwnProperty.call(obj, n));
+}
+
+function rowId(row) {
+    return pick(row, 'id', '_id');
+}
+
+function parseMoney(val) {
+    if (typeof val === 'number') return isNaN(val) ? 0 : Math.max(0, Math.round(val));
+    if (val === undefined || val === null || val === '') return 0;
+    const cleaned = String(val).replace(/[^\d.-]/g, '');
+    const num = parseFloat(cleaned);
+    return isNaN(num) ? 0 : Math.max(0, Math.round(num));
+}
+
+function normalizeBirthDate(val) {
+    if (val === undefined || val === null) return null;
+    const str = String(val).trim();
+    if (!str) return null;
+    const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (isoMatch) return isoMatch[1];
+    const dmyMatch = str.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+    if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+    return null;
+}
+
+// ⭐ Supabase jadvalida biror ustun yo'q bo'lsa avtomatik tashlab yozish
+async function safeWriteStudent(mode, payload, id = null) {
+    const data = { ...payload };
+    for (let i = 0; i < 25; i++) {
+        const res = mode === 'insert'
+            ? await supabase.from('students').insert(data)
+            : await supabase.from('students').update(data).eq('id', String(id));
+
+        if (!res.error) return res;
+
+        const msg = String(res.error.message || '');
+        const match = msg.match(/Could not find the '([^']+)' column/);
+        if (match && match[1] && hasProp(data, match[1])) {
+            console.warn(`⚠️ students jadvalida '${match[1]}' ustuni topilmadi — o'tkazib yuborildi`);
+            delete data[match[1]];
+            continue;
+        }
+        throw new Error((mode === 'insert' ? 'Insert' : 'Update') + ' xatosi: ' + msg);
+    }
+    throw new Error('Students jadvaliga yozib bo\'lmadi!');
+}
+
+function outStudent(s) {
+    if (!s) return null;
+    const c = { ...s };
+    delete c.password;
+
+    const fullName = pick(s, 'fullname', 'fullName') || '';
+    const email = pick(s, 'email', 'mail') || '';
+    const phone = pick(s, 'phone') || '';
+    const teacherId = pick(s, 'teacherid', 'teacherId');
+    const adminCustomerId = pick(s, 'admincustomerid', 'adminCustomerId');
+    const birthDate = normalizeBirthDate(pick(s, 'birthdate', 'birthDate', 'birth_date'));
+    const monthlyPayment = parseMoney(pick(s, 'monthlypayment', 'monthlyPayment', 'monthly_payment'));
+    const groupIds = pick(s, 'groupids', 'groupIds') || [];
+    const extraInfo = pick(s, 'extrainfo', 'extraInfo') || {};
+    const totalXP = Number(pick(s, 'totalxp', 'totalXP')) || 0;
+    const lessonCount = Number(pick(s, 'lessoncount', 'lessonCount')) || 0;
+    const workingHours = pick(s, 'workinghours', 'workingHours') || '0:00';
+    const salaryType = pick(s, 'salarytype', 'salaryType') || 'monthly';
+    const paymentTiming = pick(s, 'paymenttiming', 'paymentTiming') || 'end';
+    const createdAt = pick(s, 'createdat', 'createdAt');
+    const updatedAt = pick(s, 'updatedat', 'updatedAt');
+    const workStartDate = pick(s, 'workstartdate', 'workStartDate') || createdAt;
+
+    return {
+        ...c,
+        id: String(rowId(s)),
+        _id: String(rowId(s)),
+        fullName,
+        fullname: fullName,
+        email,
+        phone,
+        teacherId,
+        teacherid: teacherId,
+        adminCustomerId,
+        admincustomerid: adminCustomerId,
+        birthDate,
+        birthdate: birthDate,
+        monthlyPayment,
+        monthlypayment: monthlyPayment,
+        groupIds,
+        groupids: groupIds,
+        extraInfo,
+        extrainfo: extraInfo,
+        totalXP,
+        totalxp: totalXP,
+        lessonCount,
+        lessoncount: lessonCount,
+        workingHours,
+        workinghours: workingHours,
+        salaryType,
+        salarytype: salaryType,
+        paymentTiming,
+        paymenttiming: paymentTiming,
+        workStartDate,
+        workstartdate: workStartDate
+    };
+}
+
+async function getStudent(id) {
+    const { data, error } = await supabase.from('students').select('*').eq('id', String(id)).maybeSingle();
+    if (error) throw error;
+    return data ? outStudent(data) : null;
+}
+
+async function getTeacherOfStudent(student, userId) {
+    const tid = pick(student, 'teacherid', 'teacherId');
+    if (!tid) return null;
+    const { data } = await supabase.from('teachers').select('*').eq('id', String(tid)).maybeSingle();
+    if (!data) return null;
+    if (String(pick(data, 'admincustomerid', 'adminCustomerId')) !== String(userId)) return null;
+    return data;
+}
+
+async function canAccessStudent(student, userId) {
+    if (!student) return false;
+    const adminId = pick(student, 'admincustomerid', 'adminCustomerId');
+    if (adminId && String(adminId) === String(userId)) return true;
+    const teacher = await getTeacherOfStudent(student, userId);
+    return Boolean(teacher);
+}
+
+// ============================================================
+// GET /api/students — barcha o'quvchilar
+// ============================================================
+router.get('/', authAdminCustomer, async (req, res) => {
+    try {
+        const { search, teacherId, status, group } = req.query;
+        const userId = req.userId;
+
+        const { data: all, error: sErr } = await supabase.from('students').select('*').limit(1000);
+        if (sErr) throw new Error('Students o\'qish xatosi: ' + sErr.message);
+
+        let students = (all || [])
+            .filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId))
+            .map(outStudent);
+
+        if (teacherId && teacherId !== 'all') {
+            students = students.filter(s => String(pick(s, 'teacherid', 'teacherId')) === String(teacherId));
+        }
+        if (status && status !== 'all') {
+            students = students.filter(s => s.status === status);
+        }
+        if (group && group !== 'all') {
+            students = students.filter(s => s.group === group);
+        }
+
+        students.sort((a, b) => new Date(pick(b, 'createdat', 'createdAt') || 0) - new Date(pick(a, 'createdat', 'createdAt') || 0));
+
+        if (search) {
+            const q = String(search).toLowerCase();
+            students = students.filter(s =>
+                (pick(s, 'fullname', 'fullName') || '').toLowerCase().includes(q) ||
+                (s.email || '').toLowerCase().includes(q)
+            );
+        }
+
+        const { data: allTeachers } = await supabase.from('teachers').select('*').limit(1000);
+        const teacherMap = {};
+        (allTeachers || [])
+            .filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId))
+            .forEach(t => { teacherMap[String(rowId(t))] = t; });
+
+        const { data: allPays } = await supabase.from('payments').select('*').limit(1000);
+        const paidMap = {};
+        (allPays || [])
+            .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId) && p.status === 'paid' && (p.paymenttype || p.paymentType || 'student_fee') !== 'teacher_salary')
+            .forEach(p => {
+                const k = String(pick(p, 'studentid', 'studentId'));
+                paidMap[k] = (paidMap[k] || 0) + (Number(p.amount) || 0);
+            });
+
+        students = students.map(s => {
+            const t = teacherMap[String(pick(s, 'teacherid', 'teacherId'))] || {};
+            const totalPaid = paidMap[String(rowId(s))] || 0;
+            const monthly = parseMoney(pick(s, 'monthlypayment', 'monthlyPayment'));
+            return {
+                ...s,
+                teacherName: pick(t, 'fullname', 'fullName') || 'Noma\'lum',
+                teacherSubject: t.subject || '',
+                totalPaid,
+                remaining: Math.max(0, monthly - totalPaid),
+                dailyPayment: Math.round(monthly / 30),
+                yearlyPayment: monthly * 12
+            };
+        });
+
+        res.json({ success: true, count: students.length, data: students });
+    } catch (error) {
+        console.error('❌ Students GET:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// POST /api/students/:id/avatar — avatar yuklash
+// ============================================================
+router.post('/:id/avatar', authAdminCustomer, uploadLimiter, upload.single('avatar'), async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+
+        if (!isR2Configured()) return res.status(503).json({ success: false, message: 'R2 ulanmagan!' });
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+        if (!req.file) return res.status(400).json({ success: false, message: 'Rasm yuklanmadi!' });
+
+        const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm'];
+        if (!allowedTypes.includes(req.file.mimetype)) {
+            return res.status(400).json({ success: false, message: 'Faqat JPEG/PNG/WEBP/GIF/MP4/WEBM!' });
+        }
+
+        const student = await getStudent(id);
+        if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        if (!(await canAccessStudent(student, userId))) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+
+        if (student.avatar) {
+            const oldKey = extractKeyFromUrl(student.avatar);
+            if (oldKey) await deleteFromR2(oldKey);
+        }
+
+        const { publicUrl } = await processAndUploadAvatar(req.file.buffer, 'students', id, req.file.mimetype);
+        await safeWriteStudent('update', { avatar: publicUrl, updatedat: new Date().toISOString() }, id);
+        res.json({ success: true, message: 'Rasm yuklandi!', avatar: publicUrl });
+    } catch (error) {
+        console.error('❌ Avatar upload:', error);
+        res.status(500).json({ success: false, message: 'Rasm yuklanmadi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// DELETE /api/students/:id/avatar — avatar o'chirish
+// ============================================================
+router.delete('/:id/avatar', authAdminCustomer, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+
+        const student = await getStudent(id);
+        if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        if (!(await canAccessStudent(student, userId))) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+
+        if (student.avatar) {
+            const key = extractKeyFromUrl(student.avatar);
+            if (key) await deleteFromR2(key);
+        }
+
+        await safeWriteStudent('update', { avatar: null, updatedat: new Date().toISOString() }, id);
+        res.json({ success: true, message: 'O\'chirildi!' });
+    } catch (error) {
+        console.error('❌ Avatar delete:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// PUT /api/students/:id/location — manzil saqlash
+// ============================================================
+router.put('/:id/location', authAdminCustomer, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+        const body = req.body || {};
+        const { latitude, longitude, radius } = body;
+
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+        if (latitude === undefined || longitude === undefined) {
+            return res.status(400).json({ success: false, message: 'Majburiy!' });
+        }
+
+        const lat = parseFloat(latitude), lng = parseFloat(longitude), rad = parseInt(radius, 10) || 100;
+        if (isNaN(lat) || lat < -90 || lat > 90) return res.status(400).json({ success: false, message: 'Kenglik xato!' });
+        if (isNaN(lng) || lng < -180 || lng > 180) return res.status(400).json({ success: false, message: 'Uzunlik xato!' });
+        if (rad < 10 || rad > 5000) return res.status(400).json({ success: false, message: 'Radius 10-5000!' });
+
+        const student = await getStudent(id);
+        if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        if (!(await canAccessStudent(student, userId))) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+
+        const loc = { latitude: lat, longitude: lng, radius: rad, updatedAt: new Date().toISOString() };
+        await safeWriteStudent('update', { location: loc, updatedat: new Date().toISOString() }, id);
+        res.json({ success: true, message: 'Saqlandi!', location: { latitude: lat, longitude: lng, radius: rad } });
+    } catch (error) {
+        console.error('❌ Location PUT:', error);
+        res.status(500).json({ success: false, message: 'Xato: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// GET /api/students/:id — bitta o'quvchi
+// ============================================================
+router.get('/:id', authAdminCustomer, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+
+        const student = await getStudent(id);
+        if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        if (!(await canAccessStudent(student, userId))) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+
+        const teacher = await getTeacherOfStudent(student, userId);
+
+        const { data: allPays } = await supabase.from('payments').select('*').limit(1000);
+        const payments = (allPays || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id) && p.status === 'paid' && (p.paymenttype || p.paymentType || 'student_fee') !== 'teacher_salary');
+        student.totalPaid = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+        const monthlyPayment = parseMoney(pick(student, 'monthlypayment', 'monthlyPayment'));
+        student.remaining = Math.max(0, monthlyPayment - student.totalPaid);
+        student.dailyPayment = Math.round(monthlyPayment / 30);
+        student.yearlyPayment = monthlyPayment * 12;
+        student.teacherName = teacher ? (pick(teacher, 'fullname', 'fullName') || 'Noma\'lum') : 'Noma\'lum';
+
+        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
+        student.groups = (allGroups || []).filter(g =>
+            g.status === 'active' &&
+            (Array.isArray(g.students) ? g.students.map(String) : []).includes(String(id))
+        );
+
+        res.json({ success: true, data: student });
+    } catch (error) {
+        console.error('❌ Student GET/:id:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// POST /api/students — yangi o'quvchi
+// ============================================================
+router.post('/', authAdminCustomer, async (req, res) => {
+    try {
+        const userId = req.userId;
+        const body = req.body || {};
+
+        const fullName = pick(body, 'fullName', 'fullname');
+        const emailRaw = pick(body, 'email', 'mail');
+        const phone = pick(body, 'phone');
+        const password = body.password;
+        const teacherId = pick(body, 'teacherId', 'teacherid');
+        const birthDateRaw = pick(body, 'birthDate', 'birthdate', 'birth_date');
+        const monthlyRaw = pick(body, 'monthlyPayment', 'monthlypayment', 'monthly_payment', 'monthlyFee');
+        const group = body.group;
+        const workingHours = pick(body, 'workingHours', 'workinghours');
+        const salaryType = pick(body, 'salaryType', 'salarytype');
+        const paymentTiming = pick(body, 'paymentTiming', 'paymenttiming');
+        const workStartDate = pick(body, 'workStartDate', 'workstartdate');
+        const comment = body.comment;
+        const extraInfo = pick(body, 'extraInfo', 'extrainfo');
+
+        if (!fullName || !String(fullName).trim() || !teacherId || !password) {
+            return res.status(400).json({ success: false, message: 'F.I.SH, Teacher, Parol majburiy!' });
+        }
+
+        const { data: teacherRaw, error: tErr } = await supabase.from('teachers').select('*').eq('id', String(teacherId)).maybeSingle();
+        if (tErr) throw new Error('Teacher tekshirish xatosi: ' + tErr.message);
+        if (!teacherRaw || String(pick(teacherRaw, 'admincustomerid', 'adminCustomerId')) !== String(userId)) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+        const teacher = teacherRaw;
+
+        const cleanEmail = emailRaw ? String(emailRaw).toLowerCase().trim() : '';
+        if (cleanEmail !== '') {
+            const { data: allS } = await supabase.from('students').select('*').limit(1000);
+            const existing = (allS || []).find(s =>
+                (s.email || '').toLowerCase().trim() === cleanEmail &&
+                String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId)
+            );
+            if (existing) return res.status(400).json({ success: false, message: 'Bu email sizda mavjud!' });
+        }
+
+        const hashedPassword = await bcrypt.hash(String(password), 10);
+        const newId = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+
+        const student = {
+            id: newId,
+            fullname: String(fullName).trim(),
+            email: cleanEmail,
+            phone: phone ? String(phone).trim() : '',
+            password: hashedPassword,
+            birthdate: normalizeBirthDate(birthDateRaw),
+            teacherid: String(teacherId),
+            admincustomerid: String(userId),
+            group: group ? String(group).trim() : 'A',
+            totalxp: 0,
+            monthlypayment: parseMoney(monthlyRaw),
+            salarytype: salaryType === 'daily' ? 'daily' : 'monthly',
+            paymenttiming: paymentTiming === 'advance' ? 'advance' : 'end',
+            workstartdate: (workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : nowIso,
+            comment: comment ? String(comment) : '',
+            extrainfo: {
+                address: extraInfo?.address || '',
+                fatherName: extraInfo?.fatherName || '',
+                fatherPhone: extraInfo?.fatherPhone || '',
+                motherName: extraInfo?.motherName || '',
+                motherPhone: extraInfo?.motherPhone || '',
+                nationality: extraInfo?.nationality || '',
+                language: extraInfo?.language || ''
+            },
+            groupids: [],
+            status: 'active',
+            avatar: null,
+            location: null,
+            lessoncount: 0,
+            createdat: nowIso,
+            updatedat: nowIso
+        };
+
+        await safeWriteStudent('insert', student);
+
+        const tStudents = Array.isArray(teacher.students) ? [...teacher.students] : [];
+        if (!tStudents.map(String).includes(newId)) tStudents.push(newId);
+        await supabase.from('teachers').update({ students: tStudents }).eq('id', String(teacherId));
+
+        const out = outStudent(student);
+        res.status(201).json({ success: true, message: 'Yaratildi!', data: out });
+    } catch (error) {
+        console.error('❌ Student create:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// PUT /api/students/:id — o'quvchini yangilash
+// ============================================================
+router.put('/:id', authAdminCustomer, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+        const body = req.body || {};
+
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+        const student = await getStudent(id);
+        if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        if (!(await canAccessStudent(student, userId))) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+
+        const fullName = pick(body, 'fullName', 'fullname');
+        const emailRaw = body.email !== undefined ? body.email : body.mail;
+        const phone = body.phone;
+        const hasBirthDate = hasProp(body, 'birthDate', 'birthdate', 'birth_date');
+        const birthDateRaw = pick(body, 'birthDate', 'birthdate', 'birth_date');
+        const hasMonthly = hasProp(body, 'monthlyPayment', 'monthlypayment', 'monthly_payment', 'monthlyFee');
+        const monthlyRaw = pick(body, 'monthlyPayment', 'monthlypayment', 'monthly_payment', 'monthlyFee');
+        const newTeacherId = pick(body, 'teacherId', 'teacherid');
+        const group = body.group;
+        const status = body.status;
+        const workingHours = pick(body, 'workingHours', 'workinghours');
+        const salaryType = pick(body, 'salaryType', 'salarytype');
+        const paymentTiming = pick(body, 'paymentTiming', 'paymenttiming');
+        const workStartDate = pick(body, 'workStartDate', 'workstartdate');
+        const comment = body.comment;
+        const extraInfo = pick(body, 'extraInfo', 'extrainfo');
+        const password = body.password;
+
+        let nextEmail = student.email || '';
+        if (emailRaw !== undefined && emailRaw !== null) {
+            const cleanedEmail = String(emailRaw).toLowerCase().trim();
+            if (cleanedEmail !== '' && cleanedEmail !== (student.email || '').toLowerCase().trim()) {
+                const { data: allS } = await supabase.from('students').select('*').limit(1000);
+                const existing = (allS || []).find(s =>
+                    (s.email || '').toLowerCase().trim() === cleanedEmail &&
+                    String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId) &&
+                    String(rowId(s)) !== String(id)
+                );
+                if (existing) return res.status(400).json({ success: false, message: 'Email band!' });
+            }
+            nextEmail = cleanedEmail;
+        }
+
+        const oldTeacherId = pick(student, 'teacherid', 'teacherId');
+        let resolvedTeacherId = oldTeacherId ? String(oldTeacherId) : '';
+        let newTeacherRow = null;
+
+        if (newTeacherId && String(newTeacherId) !== resolvedTeacherId) {
+            const { data: tRow } = await supabase.from('teachers').select('*').eq('id', String(newTeacherId)).maybeSingle();
+            if (!tRow || String(pick(tRow, 'admincustomerid', 'adminCustomerId')) !== String(userId)) {
+                return res.status(403).json({ success: false, message: 'Tanlangan o\'qituvchiga ruxsat yo\'q!' });
+            }
+            newTeacherRow = tRow;
+            resolvedTeacherId = String(newTeacherId);
+        }
+
+        const oldExtra = pick(student, 'extrainfo', 'extraInfo') || {};
+        const updateData = {
+            fullname: (fullName && String(fullName).trim()) || pick(student, 'fullname', 'fullName'),
+            email: nextEmail,
+            phone: phone !== undefined && phone !== null ? String(phone).trim() : (student.phone || ''),
+            birthdate: hasBirthDate ? normalizeBirthDate(birthDateRaw) : (normalizeBirthDate(pick(student, 'birthdate', 'birthDate')) || null),
+            group: group !== undefined && group !== null ? String(group).trim() : (student.group || ''),
+            monthlypayment: hasMonthly ? parseMoney(monthlyRaw) : parseMoney(pick(student, 'monthlypayment', 'monthlyPayment')),
+            status: status || student.status || 'active',
+            workinghours: workingHours || student.workinghours || student.workingHours || '0:00',
+            salarytype: salaryType !== undefined ? (salaryType === 'daily' ? 'daily' : 'monthly') : (pick(student, 'salarytype', 'salaryType') || 'monthly'),
+            paymenttiming: paymentTiming !== undefined ? (paymentTiming === 'advance' ? 'advance' : 'end') : (pick(student, 'paymenttiming', 'paymentTiming') || 'end'),
+            workstartdate: workStartDate !== undefined
+                ? ((workStartDate && !isNaN(new Date(workStartDate).getTime())) ? new Date(workStartDate).toISOString() : (pick(student, 'workstartdate', 'workStartDate') || pick(student, 'createdat', 'createdAt') || new Date().toISOString()))
+                : (pick(student, 'workstartdate', 'workStartDate') || pick(student, 'createdat', 'createdAt') || null),
+            comment: comment !== undefined && comment !== null ? String(comment) : (student.comment || ''),
+            extrainfo: {
+                address: extraInfo?.address ?? oldExtra.address ?? '',
+                fatherName: extraInfo?.fatherName ?? oldExtra.fatherName ?? '',
+                fatherPhone: extraInfo?.fatherPhone ?? oldExtra.fatherPhone ?? '',
+                motherName: extraInfo?.motherName ?? oldExtra.motherName ?? '',
+                motherPhone: extraInfo?.motherPhone ?? oldExtra.motherPhone ?? '',
+                nationality: extraInfo?.nationality ?? oldExtra.nationality ?? '',
+                language: extraInfo?.language ?? oldExtra.language ?? ''
+            },
+            updatedat: new Date().toISOString()
+        };
+
+        if (resolvedTeacherId) {
+            updateData.teacherid = resolvedTeacherId;
+        }
+
+        if (password && String(password).trim().length >= 6) {
+            updateData.password = await bcrypt.hash(String(password).trim(), 10);
+        }
+
+        await safeWriteStudent('update', updateData, id);
+
+        if (newTeacherRow) {
+            if (oldTeacherId) {
+                const { data: oldT } = await supabase.from('teachers').select('*').eq('id', String(oldTeacherId)).maybeSingle();
+                if (oldT) {
+                    const filtered = (Array.isArray(oldT.students) ? oldT.students : []).filter(sid => String(sid) !== String(id));
+                    await supabase.from('teachers').update({ students: filtered }).eq('id', String(oldTeacherId));
+                }
+            }
+            const nextStudents = Array.isArray(newTeacherRow.students) ? [...newTeacherRow.students] : [];
+            if (!nextStudents.map(String).includes(String(id))) nextStudents.push(String(id));
+            await supabase.from('teachers').update({ students: nextStudents }).eq('id', String(resolvedTeacherId));
+        }
+
+        const updated = await getStudent(id);
+        res.json({ success: true, message: 'Yangilandi!', data: updated });
+    } catch (error) {
+        console.error('❌ Student update:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// DELETE /api/students/:id — o'quvchini o'chirish
+// ============================================================
+router.delete('/:id', authAdminCustomer, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+
+        const student = await getStudent(id);
+        if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        if (!(await canAccessStudent(student, userId))) {
+            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
+
+        const teacher = await getTeacherOfStudent(student, userId);
+
+        if (student.avatar) {
+            const key = extractKeyFromUrl(student.avatar);
+            if (key) await deleteFromR2(key);
+        }
+
+        await supabase.from('studentlessons').delete().eq('studentid', String(id));
+        await supabase.from('attendances').delete().eq('studentid', String(id));
+        await supabase.from('payments').delete().eq('studentid', String(id));
+        await supabase.from('students').delete().eq('id', String(id));
+
+        if (teacher) {
+            const tStudents = (Array.isArray(teacher.students) ? teacher.students : []).filter(s => String(s) !== String(id));
+            await supabase.from('teachers').update({ students: tStudents }).eq('id', String(pick(student, 'teacherid', 'teacherId')));
+        }
+
+        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
+        for (const g of (allGroups || [])) {
+            const arr = Array.isArray(g.students) ? g.students : [];
+            if (arr.map(String).includes(String(id))) {
+                await supabase.from('groups').update({ students: arr.filter(s => String(s) !== String(id)) }).eq('id', String(rowId(g)));
+            }
+        }
+
+        res.json({ success: true, message: 'O\'chirildi!' });
+    } catch (error) {
+        console.error('❌ Student delete:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+module.exports = router;

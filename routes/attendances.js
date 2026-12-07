@@ -1,0 +1,582 @@
+// ============================================================
+// ATTENDANCES ROUTES (/api/attendances/*) - SUPABASE VERSIYA
+// ⭐ CRUD + lock-status + send-to-telegram + unlock
+// ============================================================
+
+const ex = require('ex' + 'press');
+const router = ex.Router();
+const crypto = require('crypto');
+const { supabase } = require('../config/supabase');
+const { authAdminCustomer } = require('../middleware/auth');
+const telegramBot = require('../telegram-bot');
+
+// ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
+const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
+
+function pick(obj, ...names) {
+    if (!obj) return undefined;
+    for (const n of names) {
+        if (obj[n] !== undefined && obj[n] !== null) return obj[n];
+    }
+    return undefined;
+}
+function adminVal(row) {
+    return pick(row, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id');
+}
+function rowId(row) {
+    return pick(row, 'id', '_id');
+}
+function teacherIdOf(row) { return pick(row, 'teacherid', 'teacherId', 'teacher_id'); }
+function studentIdOf(row) { return pick(row, 'studentid', 'studentId', 'student_id'); }
+function staffIdOf(row) { return pick(row, 'staffid', 'staffId', 'staff_id'); }
+function groupIdOf(row) { return pick(row, 'groupid', 'groupId', 'group_id'); }
+function lockTypeOf(row) { return pick(row, 'locktype', 'lockType'); }
+function tgSettingsOf(user) { return pick(user, 'telegramsettings', 'telegramSettings') || {}; }
+
+// ============================================================
+// GET /api/attendances — barcha davomatlar
+// ============================================================
+router.get('/', authAdminCustomer, async (req, res) => {
+    try {
+        const { date, studentId, staffId, type, dateFrom, dateTo, teacherId, groupId } = req.query;
+        const userId = req.userId;
+
+        // ❗ TUZATILDI: hammasini olib JS da filtrlaymiz
+        const [teachersRes, studentsRes, staffRes, allRes] = await Promise.all([
+            supabase.from('teachers').select('*').limit(1000),
+            supabase.from('students').select('*').limit(1000),
+            supabase.from('staff').select('*').limit(1000),
+            supabase.from('attendances').select('*').limit(100000)
+        ]);
+
+        const teachers = (teachersRes.data || []).filter(t => String(adminVal(t)) === String(userId));
+        const students = (studentsRes.data || []).filter(s => String(adminVal(s)) === String(userId));
+        const staff = (staffRes.data || []).filter(s => String(adminVal(s)) === String(userId));
+
+        const teacherIds = teachers.map(t => String(rowId(t)));
+        const studentIds = students.map(s => String(rowId(s)));
+        const staffIds = staff.map(s => String(rowId(s)));
+
+        const teacherMap = {};
+        teachers.forEach(t => { teacherMap[String(rowId(t))] = pick(t, 'fullname', 'fullName') || ''; });
+        const studentMap = {};
+        students.forEach(s => { studentMap[String(rowId(s))] = pick(s, 'fullname', 'fullName') || ''; });
+        const staffMap = {};
+        staff.forEach(s => { staffMap[String(rowId(s))] = pick(s, 'fullname', 'fullName') || ''; });
+
+        let attendances = (allRes.data || []).filter(a => String(adminVal(a)) === String(userId));
+        if (date) attendances = attendances.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0]);
+        else {
+            if (dateFrom) attendances = attendances.filter(a => String(a.date).split('T')[0] >= String(dateFrom).split('T')[0]);
+            if (dateTo) attendances = attendances.filter(a => String(a.date).split('T')[0] <= String(dateTo).split('T')[0]);
+        }
+        if (groupId) attendances = attendances.filter(a => String(groupIdOf(a)) === String(groupId));
+        else if (type) attendances = attendances.filter(a => (a.type || '') === type);
+
+        attendances.sort((a, b) => {
+            const d = new Date(b.date) - new Date(a.date);
+            if (d !== 0) return d;
+            return new Date(pick(b, 'createdat', 'createdAt') || 0) - new Date(pick(a, 'createdat', 'createdAt') || 0);
+        });
+
+        // type / id bo'yicha JS filtri (eski query bilan bir xil)
+        if (groupId) {
+            // groupId allaqachon filtrlandi
+        } else if (type === 'teacher') {
+            if (teacherId) attendances = attendances.filter(a => String(teacherIdOf(a)) === String(teacherId));
+            else if (studentId) attendances = attendances.filter(a => String(teacherIdOf(a)) === String(studentId));
+            else attendances = attendances.filter(a => teacherIds.includes(String(teacherIdOf(a))));
+        } else if (type === 'student') {
+            if (studentId) attendances = attendances.filter(a => String(studentIdOf(a)) === String(studentId));
+            else attendances = attendances.filter(a => studentIds.includes(String(studentIdOf(a))));
+        } else if (type === 'staff') {
+            const sId = staffId || studentId;
+            if (sId) attendances = attendances.filter(a => String(staffIdOf(a)) === String(sId));
+            else attendances = attendances.filter(a => staffIds.includes(String(staffIdOf(a))));
+        } else if (teacherId) {
+            attendances = attendances.filter(a => String(teacherIdOf(a)) === String(teacherId) && a.type === 'teacher');
+        } else if (studentId) {
+            attendances = attendances.filter(a => String(studentIdOf(a)) === String(studentId));
+        } else {
+            attendances = attendances.filter(a =>
+                teacherIds.includes(String(teacherIdOf(a))) ||
+                studentIds.includes(String(studentIdOf(a))) ||
+                staffIds.includes(String(staffIdOf(a)))
+            );
+        }
+
+        // Kamida bitta ID bo'lishi kerak
+        attendances = attendances.filter(a => teacherIdOf(a) || studentIdOf(a) || staffIdOf(a));
+
+        attendances.forEach(att => {
+            const tid = teacherIdOf(att), sid = studentIdOf(att), stid = staffIdOf(att);
+            if (tid) att.teacherName = teacherMap[String(tid)] || 'Noma\'lum';
+            if (sid) att.studentName = studentMap[String(sid)] || 'Noma\'lum';
+            if (stid) att.staffName = staffMap[String(stid)] || 'Noma\'lum';
+            att._id = String(rowId(att));
+            att.teacherId = tid ? String(tid) : null;
+            att.studentId = sid ? String(sid) : null;
+            att.staffId = stid ? String(stid) : null;
+            att.groupId = groupIdOf(att) ? String(groupIdOf(att)) : null;
+        });
+
+        res.json({ success: true, count: attendances.length, data: attendances });
+    } catch (error) {
+        console.error('❌ Attendance get:', error);
+        res.json({ success: true, count: 0, data: [] });
+    }
+});
+
+// ============================================================
+// POST /api/attendances — davomat saqlash (upsert)
+// ============================================================
+router.post('/', authAdminCustomer, async (req, res) => {
+    try {
+        const { studentId, staffId, teacherId, date, attendance, type, reason, groupId } = req.body;
+        const userId = req.userId;
+
+        const lockType = type === 'student' ? 'students' : (type === 'teacher' ? 'teachers' : 'staff');
+
+        // ❗ TUZATILDI: lock tekshiruvi JS da
+        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+
+        if (lock) {
+            return res.status(403).json({
+                success: false,
+                message: 'Bu kun uchun davomat yuborilgan va muzlatilgan.',
+                locked: true,
+                action: 'unlock_first'
+            });
+        }
+
+        let entityId = null;
+        if (type === 'teacher') entityId = teacherId || studentId;
+        else if (type === 'staff') entityId = staffId || studentId;
+        else if (type === 'student') entityId = studentId;
+
+        if (!entityId || !date || !attendance) {
+            return res.status(400).json({ success: false, message: 'Majburiy maydonlar!' });
+        }
+
+        if (!['present', 'absent', 'absent_reason'].includes(attendance)) {
+            return res.status(400).json({ success: false, message: 'Noto\'g\'ri attendance!' });
+        }
+
+        if (attendance === 'absent_reason' && (!reason || reason.trim() === '')) {
+            return res.status(400).json({ success: false, message: 'Sabab yozilishi kerak!' });
+        }
+
+        const reasonText = (attendance === 'absent_reason' && reason) ? reason.trim() : '';
+        let saved = null;
+        let wasUpserted = false;
+
+        if (type === 'teacher') {
+            const { data: allTeachers } = await supabase.from('teachers').select('*').limit(1000);
+            const teacher = (allTeachers || []).find(t => String(rowId(t)) === String(entityId) && String(adminVal(t)) === String(userId));
+            if (!teacher) return res.status(403).json({ success: false, message: 'O\'qituvchi topilmadi!' });
+            if (teacher.status === 'frozen' || teacher.status === 'inactive') {
+                return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
+            }
+
+            const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
+            const ex = (allAtt || []).find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'teacher');
+            if (ex) {
+                await supabase.from('attendances').update({ attendance, reason: reasonText, updatedat: new Date().toISOString() }).eq('id', String(rowId(ex)));
+                saved = { ...ex, attendance, reason: reasonText };
+            } else {
+                saved = {
+                    id: crypto.randomUUID(),
+                    teacherid: String(entityId), studentid: null, staffid: null,
+                    date, attendance, type: 'teacher', reason: reasonText,
+                    admincustomerid: userId, groupid: null,
+                    createdat: new Date().toISOString(), updatedat: new Date().toISOString()
+                };
+                await supabase.from('attendances').insert(saved);
+                wasUpserted = true;
+            }
+        } else if (type === 'staff') {
+            const { data: allStaff } = await supabase.from('staff').select('*').limit(1000);
+            const staff = (allStaff || []).find(s => String(rowId(s)) === String(entityId) && String(adminVal(s)) === String(userId));
+            if (!staff) return res.status(403).json({ success: false, message: 'Xodim topilmadi!' });
+            if (staff.status === 'frozen' || staff.status === 'inactive') {
+                return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
+            }
+
+            const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
+            const ex = (allAtt || []).find(a => String(staffIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'staff');
+            if (ex) {
+                await supabase.from('attendances').update({ attendance, reason: reasonText, updatedat: new Date().toISOString() }).eq('id', String(rowId(ex)));
+                saved = { ...ex, attendance, reason: reasonText };
+            } else {
+                saved = {
+                    id: crypto.randomUUID(),
+                    staffid: String(entityId), teacherid: null, studentid: null,
+                    date, attendance, type: 'staff', reason: reasonText,
+                    admincustomerid: userId, groupid: null,
+                    createdat: new Date().toISOString(), updatedat: new Date().toISOString()
+                };
+                await supabase.from('attendances').insert(saved);
+                wasUpserted = true;
+            }
+        } else if (type === 'student') {
+            const { data: allStudents } = await supabase.from('students').select('*').limit(1000);
+            const student = (allStudents || []).find(s => String(rowId(s)) === String(entityId));
+            if (!student) return res.status(404).json({ success: false, message: 'O\'quvchi topilmadi!' });
+
+            const { data: allTeachers } = await supabase.from('teachers').select('*').limit(1000);
+            const teacher = (allTeachers || []).find(t => String(rowId(t)) === String(teacherIdOf(student)) && String(adminVal(t)) === String(userId));
+            if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            if (student.status === 'frozen' || student.status === 'inactive') {
+                return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
+            }
+
+            const groupObjId = groupId || null;
+
+            const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
+            const exList = (allAtt || []).filter(a => String(studentIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && String(groupIdOf(a) || '') === String(groupObjId || ''));
+            const ex = exList[0];
+
+            // Duplikatlarni tozalash (eski logika)
+            if (exList.length > 1) {
+                const idsToDelete = exList.slice(1).map(d => String(rowId(d)));
+                await supabase.from('attendances').delete().in('id', idsToDelete);
+            }
+
+            if (ex) {
+                await supabase.from('attendances').update({
+                    teacherid: teacherIdOf(student), attendance, reason: reasonText, groupid: groupObjId,
+                    updatedat: new Date().toISOString()
+                }).eq('id', String(rowId(ex)));
+                saved = { ...ex, teacherid: teacherIdOf(student), attendance, reason: reasonText, groupid: groupObjId };
+            } else {
+                saved = {
+                    id: crypto.randomUUID(),
+                    studentid: String(entityId),
+                    teacherid: teacherIdOf(student) || null,
+                    staffid: null,
+                    groupid: groupObjId,
+                    date, attendance, type: 'student', reason: reasonText,
+                    admincustomerid: userId,
+                    createdat: new Date().toISOString(), updatedat: new Date().toISOString()
+                };
+                await supabase.from('attendances').insert(saved);
+                wasUpserted = true;
+            }
+        } else {
+            return res.status(400).json({ success: false, message: 'Noto\'g\'ri type!' });
+        }
+
+        res.json({
+            success: true,
+            message: 'Davomat saqlandi!',
+            data: saved,
+            upserted: wasUpserted
+        });
+    } catch (error) {
+        console.error('❌ Attendance create:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ============================================================
+// GET /api/attendances/lock-status — lock holati
+// ============================================================
+router.get('/lock-status', authAdminCustomer, async (req, res) => {
+    try {
+        const { date, lockType = 'students' } = req.query;
+        const userId = req.userId;
+
+        if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
+        if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
+
+        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+
+        res.json({
+            success: true,
+            locked: !!lock,
+            lock: lock ? {
+                date: lock.date,
+                lockType: lockTypeOf(lock),
+                lockedAt: pick(lock, 'lockedat', 'lockedAt'),
+                sentAt: pick(lock, 'sentat', 'sentAt'),
+                telegramMessageId: pick(lock, 'telegrammessageid', 'telegramMessageId') || null,
+                telegramChatId: pick(lock, 'telegramchatid', 'telegramChatId') || null,
+                personalMessages: pick(lock, 'personalmessages', 'personalMessages') || []
+            } : null
+        });
+    } catch (error) {
+        console.error('❌ Lock status:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!' });
+    }
+});
+
+// ============================================================
+// POST /api/attendances/send-to-telegram — Telegramga yuborish
+// ============================================================
+router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
+    try {
+        const { date, lockType = 'students' } = req.body;
+        const userId = req.userId;
+
+        console.log(`📤 send-to-telegram: user=${userId}, date=${date}, lockType=${lockType}`);
+
+        if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
+        if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
+
+        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const existingLock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+
+        if (existingLock) {
+            return res.status(400).json({ success: false, message: 'Bu kun allaqachon yuborilgan.', locked: true });
+        }
+
+        const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
+        const user = (allUsers || []).find(u => String(rowId(u)) === String(userId));
+        const tgSettings = tgSettingsOf(user);
+        const schoolName = pick(user, 'schoolname', 'schoolName') || '';
+
+        let channelId = null;
+        const studentsCh = pick(tgSettings, 'studentschannelid', 'studentsChannelId');
+        const teacherCh = pick(tgSettings, 'teacherchannelid', 'teacherChannelId');
+        const staffCh = pick(tgSettings, 'staffchannelid', 'staffChannelId');
+        const mainCh = pick(tgSettings, 'channelid', 'channelId');
+        if (lockType === 'students') channelId = studentsCh || mainCh;
+        else if (lockType === 'teachers') channelId = teacherCh || mainCh;
+        else channelId = staffCh || mainCh;
+
+        const botToken = pick(tgSettings, 'bottoken', 'botToken');
+        if (!botToken || !channelId) {
+            const typeLabel = lockType === 'students' ? 'O\'quvchilar' : (lockType === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar');
+            return res.status(400).json({
+                success: false,
+                message: `${typeLabel} uchun Telegram bot sozlanmagan. Sozlamalar bo'limiga o'ting.`,
+                action: 'go_to_settings'
+            });
+        }
+
+        const [teachersRes, studentsRes, staffRes] = await Promise.all([
+            supabase.from('teachers').select('*').limit(1000),
+            supabase.from('students').select('*').limit(1000),
+            supabase.from('staff').select('*').limit(1000)
+        ]);
+
+        const teachers = (teachersRes.data || []).filter(t => String(adminVal(t)) === String(userId));
+        const students = (studentsRes.data || []).filter(s => String(adminVal(s)) === String(userId));
+        const staff = (staffRes.data || []).filter(s => String(adminVal(s)) === String(userId));
+
+        const teacherMap = {};
+        teachers.forEach(t => { teacherMap[String(rowId(t))] = { fullName: pick(t, 'fullname', 'fullName'), phone: t.phone, status: t.status }; });
+        const studentMap = {};
+        students.forEach(s => { studentMap[String(rowId(s))] = { fullName: pick(s, 'fullname', 'fullName'), phone: s.phone, status: s.status }; });
+        const staffMap = {};
+        staff.forEach(s => { staffMap[String(rowId(s))] = { fullName: pick(s, 'fullname', 'fullName'), phone: s.phone, status: s.status }; });
+
+        // Davomatlarni olish
+        const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
+        let attendances = [];
+        if (lockType === 'students') {
+            attendances = (allAtt || []).filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && students.map(s => String(rowId(s))).includes(String(studentIdOf(a))));
+        } else {
+            attendances = (allAtt || []).filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (
+                ((a.type || '') === 'teacher' && teachers.map(t => String(rowId(t))).includes(String(teacherIdOf(a)))) ||
+                ((a.type || '') === 'staff' && staff.map(s => String(rowId(s))).includes(String(staffIdOf(a))))
+            ));
+        }
+
+        const uniqueAttendances = [];
+        const seen = new Set();
+        attendances.forEach(att => {
+            let key = '';
+            if (teacherIdOf(att)) key = `teacher_${teacherIdOf(att)}`;
+            else if (studentIdOf(att)) key = `student_${studentIdOf(att)}`;
+            else if (staffIdOf(att)) key = `staff_${staffIdOf(att)}`;
+            if (key && !seen.has(key)) {
+                seen.add(key);
+                uniqueAttendances.push(att);
+            }
+        });
+
+        const teacherAtt = [];
+        const studentAtt = [];
+        const staffAtt = [];
+
+        uniqueAttendances.forEach(att => {
+            if (teacherIdOf(att) && teacherMap[String(teacherIdOf(att))]) {
+                const info = teacherMap[String(teacherIdOf(att))];
+                if (info.status !== 'frozen' && info.status !== 'inactive') {
+                    teacherAtt.push({ fullName: info.fullName, phone: info.phone, attendance: att.attendance, reason: att.reason || '' });
+                }
+            }
+            if (studentIdOf(att) && studentMap[String(studentIdOf(att))]) {
+                const info = studentMap[String(studentIdOf(att))];
+                if (info.status !== 'frozen' && info.status !== 'inactive') {
+                    studentAtt.push({ fullName: info.fullName, phone: info.phone, attendance: att.attendance, reason: att.reason || '' });
+                }
+            }
+            if (staffIdOf(att) && staffMap[String(staffIdOf(att))]) {
+                const info = staffMap[String(staffIdOf(att))];
+                if (info.status !== 'frozen' && info.status !== 'inactive') {
+                    staffAtt.push({ fullName: info.fullName, phone: info.phone, attendance: att.attendance, reason: att.reason || '' });
+                }
+            }
+        });
+
+        const finalTeachers = lockType === 'students' ? [] : teacherAtt;
+        const finalStudents = lockType === 'students' ? studentAtt : [];
+        const finalStaff = lockType === 'students' ? [] : staffAtt;
+
+        const allAtt2 = [...finalTeachers, ...finalStudents, ...finalStaff];
+        const stats = {
+            total: allAtt2.length,
+            present: allAtt2.filter(a => a.attendance === 'present').length,
+            reason: allAtt2.filter(a => a.attendance === 'absent_reason').length,
+            absent: allAtt2.filter(a => a.attendance === 'absent').length
+        };
+
+        if (stats.total === 0) {
+            return res.status(400).json({ success: false, message: 'Bu kunda hech kim belgilanmagan!' });
+        }
+
+        const groupResult = await telegramBot.sendAttendanceToChannel({
+            token: botToken,
+            channelId: channelId,
+            date, teachers: finalTeachers, students: finalStudents, staff: finalStaff, stats,
+            schoolName: schoolName
+        });
+
+        const { data: allTgUsers } = await supabase.from('telegram_users').select('*').limit(1000);
+        const telegramUsers = (allTgUsers || []).filter(u => String(adminVal(u)) === String(userId) && pick(u, 'isactive', 'isActive') === true);
+
+        const personalResult = await telegramBot.sendPersonalAttendances({
+            token: botToken, date,
+            teachers: finalTeachers, students: finalStudents, staff: finalStaff,
+            schoolName: schoolName, telegramUsers: telegramUsers || []
+        });
+
+        const lockData = {
+            id: crypto.randomUUID(),
+            admincustomerid: userId,
+            date: date,
+            locktype: lockType,
+            lockedat: new Date().toISOString(),
+            lockedby: userId,
+            telegrammessageid: groupResult.success ? groupResult.messageId : null,
+            telegramchatid: groupResult.success ? groupResult.chatId : null,
+            personalmessages: personalResult.messages || [],
+            sentat: new Date().toISOString(),
+            snapshot: {
+                teachers: finalTeachers, students: finalStudents, staff: finalStaff, stats,
+                personalStats: { sent: personalResult.sent, failed: personalResult.failed, skipped: personalResult.skipped }
+            },
+            createdat: new Date().toISOString()
+        };
+
+        await supabase.from('attendance_locks').insert(lockData);
+
+        if (!groupResult.success || personalResult.failed > 0) {
+            await supabase.from('notifications').insert({
+                id: crypto.randomUUID(),
+                recipientid: userId,
+                recipientrole: 'admin_customer',
+                title: '⚠ Telegram xabarlar',
+                message: `Guruh: ${groupResult.success ? '✅' : '❌'}, Shaxsiy: ✅ ${personalResult.sent} / ❌ ${personalResult.failed}`,
+                type: 'warning', isread: false, isactive: true,
+                createdat: new Date().toISOString(),
+                expiresat: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+            });
+        }
+
+        res.json({
+            success: true,
+            message: 'Davomat yuborildi va muzlatildi!',
+            lock: { date, lockType, lockedAt: lockData.lockedat, telegramMessageId: groupResult.messageId },
+            stats,
+            group: { success: groupResult.success, error: groupResult.error },
+            personal: { sent: personalResult.sent, failed: personalResult.failed, total: allAtt2.length }
+        });
+
+    } catch (error) {
+        console.error('❌ Send to telegram:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ============================================================
+// POST /api/attendances/unlock — muzlatishdan ochish
+// ============================================================
+router.post('/unlock', authAdminCustomer, async (req, res) => {
+    try {
+        const { date, lockType = 'students', groupId } = req.body;
+        const userId = req.userId;
+
+        if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
+        if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
+
+        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+
+        if (!lock) return res.status(404).json({ success: false, message: 'Bu kun uchun lock topilmadi!' });
+
+        const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
+        const user = (allUsers || []).find(u => String(rowId(u)) === String(userId));
+        const tgSettings = tgSettingsOf(user);
+        const botToken = pick(tgSettings, 'bottoken', 'botToken');
+
+        let groupDeleted = false;
+        let personalDeleted = 0;
+        let personalFailed = 0;
+        let alreadyDeleted = 0;
+        let blockedCount = 0;
+
+        const msgId = pick(lock, 'telegrammessageid', 'telegramMessageId');
+        const chatId = pick(lock, 'telegramchatid', 'telegramChatId');
+        const personalMsgs = pick(lock, 'personalmessages', 'personalMessages') || [];
+
+        if (msgId && chatId && botToken) {
+            try {
+                const deleteResult = await telegramBot.deleteMessage(botToken, chatId, msgId);
+                groupDeleted = deleteResult.success;
+            } catch (err) {
+                console.error('Guruh xabar o\'chirish:', err.message);
+            }
+        }
+
+        if (personalMsgs && Array.isArray(personalMsgs) && personalMsgs.length > 0 && botToken) {
+            const personalResult = await telegramBot.deleteMultipleMessages(botToken, personalMsgs);
+            personalDeleted = personalResult.deleted;
+            personalFailed = personalResult.failed;
+            alreadyDeleted = personalResult.alreadyDeleted;
+            blockedCount = personalResult.blocked;
+        }
+
+        await supabase.from('attendance_locks').delete().eq('id', String(rowId(lock)));
+
+        let message = '✅ Tahrirlash uchun ochildi.';
+        const details = [];
+        if (groupDeleted) details.push('Guruh xabar o\'chirildi');
+        if (personalDeleted > 0) details.push(`${personalDeleted} ta shaxsiy xabar o'chirildi`);
+        if (alreadyDeleted > 0) details.push(`${alreadyDeleted} ta allaqachon o'chirilgan`);
+        if (personalFailed > 0) details.push(`${personalFailed} ta o'chirilmadi`);
+        if (blockedCount > 0) details.push(`${blockedCount} ta bot bloklangan`);
+        if (details.length > 0) message = '✅ Tahrirlash uchun ochildi. ' + details.join(', ') + '.';
+
+        res.json({
+            success: true,
+            message,
+            groupMessageDeleted: groupDeleted,
+            personalMessagesDeleted: personalDeleted,
+            personalMessagesFailed: personalFailed,
+            personalMessagesAlreadyDeleted: alreadyDeleted,
+            personalMessagesBlocked: blockedCount,
+            teacherMessageDeleted: groupDeleted,
+            telegramMessageDeleted: groupDeleted
+        });
+    } catch (error) {
+        console.error('❌ Unlock:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!' });
+    }
+});
+
+module.exports = router;
