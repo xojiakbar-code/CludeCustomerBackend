@@ -1,6 +1,6 @@
 // ============================================================
 // PAYMENTS ROUTES (/api/payments/*) - SUPABASE VERSIYA
-// ⭐ CRUD + category + scheduled payments + profil narxi tekshiruvi
+// ⭐ CRUD + category + scheduled payments + qarzni avtomatik yopish
 // ============================================================
 
 const ex = require('ex' + 'press');
@@ -18,6 +18,7 @@ const {
     safeSupabaseInsert,
     safeSupabaseUpdate
 } = require('../services/paymentScheduler');
+const { applyPaymentToOldestDebts } = require('../services/debtService');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -91,10 +92,9 @@ async function getStudent(id, userId) {
 // ============================================================
 router.get('/', authAdminCustomer, async (req, res) => {
     try {
-        const { search, status, paymentType, teacherId } = req.query;
+        const { search, status, paymentType, teacherId, studentId } = req.query;
         const userId = req.userId;
 
-        // Vaqti kelgan kutilmoqda to'lovlarni darhol tekshirish va bajarish
         await processDueScheduledPayments(userId);
 
         const [teachersRes, studentsRes, paymentsRes] = await Promise.all([
@@ -113,7 +113,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
             const tid = String(rowId(t));
             teacherNameMap[tid] = pick(t, 'fullname', 'fullName');
             teacherSubjectMap[tid] = t.subject;
-            teacherSalaryMap[tid] = toSafeMoney(t.salary || 0);
+            teacherSalaryMap[tid] = toSafeMoney(pick(t, 'paymentamount', 'paymentAmount') || t.salary || 0);
         });
 
         const studentNameMap = {};
@@ -121,7 +121,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         students.forEach(s => {
             const sid = String(rowId(s));
             studentNameMap[sid] = pick(s, 'fullname', 'fullName');
-            studentMonthlyMap[sid] = toSafeMoney(pick(s, 'monthlypayment', 'monthlyPayment') || 0);
+            studentMonthlyMap[sid] = toSafeMoney(pick(s, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment') || 0);
         });
 
         let list = (paymentsRes.data || [])
@@ -131,6 +131,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         if (status && status !== 'all') list = list.filter(p => p.status === status);
         if (paymentType && paymentType !== 'all') list = list.filter(p => pick(p, 'paymenttype', 'paymentType') === paymentType);
         if (teacherId) list = list.filter(p => String(pick(p, 'teacherid', 'teacherId')) === String(teacherId));
+        if (studentId) list = list.filter(p => String(pick(p, 'studentid', 'studentId')) === String(studentId));
 
         list.sort((a, b) => new Date(pick(b, 'createdat', 'createdAt') || 0) - new Date(pick(a, 'createdat', 'createdAt') || 0));
 
@@ -197,11 +198,11 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const teacher = await getTeacher(teacherId, userId);
         if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
 
-        let expectedAmount = toSafeMoney(teacher.salary || 0);
+        let expectedAmount = toSafeMoney(pick(teacher, 'paymentamount', 'paymentAmount') || teacher.salary || 0);
         if (type === 'student_fee') {
             const student = await getStudent(studentId, userId);
             if (!student) return res.status(403).json({ success: false, message: 'O\'quvchi topilmadi!' });
-            expectedAmount = toSafeMoney(pick(student, 'monthlypayment', 'monthlyPayment') || 0);
+            expectedAmount = toSafeMoney(pick(student, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment') || 0);
         }
 
         let finalStatus = status || 'unpaid';
@@ -242,8 +243,16 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         await safeSupabaseInsert('payments', payment);
 
-        // Agar rejalashtirilgan vaqti allaqachon o'tgan bo'lsa darhol bajarish
-        if (finalStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
+        if (finalStatus === 'paid') {
+            await applyPaymentToOldestDebts({
+                adminId: userId,
+                entityType: type === 'teacher_salary' ? 'teacher' : 'student',
+                entityId: type === 'teacher_salary' ? teacherId : studentId,
+                amount: safeAmount,
+                paymentId: payment.id,
+                paidAt: payment.paidat
+            });
+        } else if (finalStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
             await processDueScheduledPayments(userId);
         }
 
@@ -279,11 +288,11 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
 
         const pType = pick(payment, 'paymenttype', 'paymentType') || 'student_fee';
-        let expectedAmount = toSafeMoney(teacher.salary || 0);
+        let expectedAmount = toSafeMoney(pick(teacher, 'paymentamount', 'paymentAmount') || teacher.salary || 0);
         if (pType === 'student_fee') {
             const sid = pick(payment, 'studentid', 'studentId');
             const student = sid ? await getStudent(sid, userId) : null;
-            expectedAmount = toSafeMoney(pick(student, 'monthlypayment', 'monthlyPayment') || 0);
+            expectedAmount = toSafeMoney(pick(student, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment') || 0);
         }
 
         const newAmount = amount !== undefined ? toSafeMoney(amount) : toSafeMoney(payment.amount);
@@ -324,11 +333,32 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         if (paidAt) {
             const pd = new Date(paidAt);
             if (!isNaN(pd.getTime())) updateData.paidat = pd.toISOString();
+        } else if (nextStatus === 'paid' && payment.status !== 'paid') {
+            updateData.paidat = new Date().toISOString();
+        }
+
+        if (nextStatus === 'paid' && payment.status !== 'paid') {
+            updateData.executedat = new Date().toISOString();
+        } else if (nextStatus !== 'paid') {
+            updateData.executedat = null;
         }
 
         await safeSupabaseUpdate('payments', id, updateData);
 
-        if (nextStatus === 'pending' && updateData.scheduledat && new Date(updateData.scheduledat).getTime() <= Date.now()) {
+        if (payment.status !== 'paid' && nextStatus === 'paid') {
+            const targetId = pType === 'teacher_salary'
+                ? pick(payment, 'teacherid', 'teacherId')
+                : pick(payment, 'studentid', 'studentId');
+
+            await applyPaymentToOldestDebts({
+                adminId: userId,
+                entityType: pType === 'teacher_salary' ? 'teacher' : 'student',
+                entityId: targetId,
+                amount: newAmount,
+                paymentId: String(id),
+                paidAt: updateData.paidat || new Date().toISOString()
+            });
+        } else if (nextStatus === 'pending' && updateData.scheduledat && new Date(updateData.scheduledat).getTime() <= Date.now()) {
             await processDueScheduledPayments(userId);
         }
 
