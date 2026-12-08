@@ -1,11 +1,13 @@
 // ============================================================
 // PAYMENT SCHEDULER SERVICE - SUPABASE VERSIYA
 // ⭐ "Kutilmoqda" to'lovlarni belgilangan sana/vaqtda avtomatik to'laydi
-// ⭐ Profil narxi bilan solishtirib kam/ko'pligini tekshiradi
+// ⭐ Qarzlar jadvalini ham har 30 sek tekshirib boradi
+// ⭐ To'lov amalga oshganda eng eski qarzni avtomatik yopadi
 // ============================================================
 
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
+const { processDueDebts, applyPaymentToOldestDebts } = require('./debtService');
 
 const SCHEDULE_TAG_REGEX = /\s*\[__SCHEDULED__:([^\]]+)\]/g;
 
@@ -199,6 +201,9 @@ async function processDueScheduledPayments(filterUserId = null) {
     let executedCount = 0;
 
     try {
+        // Avval vaqti kelgan qarzlarni hisoblaymiz
+        await processDueDebts(filterUserId ? { adminId: filterUserId } : {});
+
         const now = new Date();
         const nowMs = now.getTime();
         const nowIso = now.toISOString();
@@ -243,11 +248,11 @@ async function processDueScheduledPayments(filterUserId = null) {
             if (pType === 'teacher_salary') {
                 const t = teacherMap[String(tid)];
                 personName = pick(t, 'fullname', 'fullName') || 'O\'qituvchi';
-                expectedAmount = toSafeMoney(t?.salary || 0);
+                expectedAmount = toSafeMoney(pick(t, 'paymentamount', 'paymentAmount') || t?.salary || 0);
             } else {
                 const s = studentMap[String(sid)];
                 personName = pick(s, 'fullname', 'fullName') || 'O\'quvchi';
-                expectedAmount = toSafeMoney(pick(s, 'monthlypayment', 'monthlyPayment') || 0);
+                expectedAmount = toSafeMoney(pick(s, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment') || 0);
             }
 
             const check = evaluateAmountAgainstProfile(p.amount, expectedAmount);
@@ -262,6 +267,16 @@ async function processDueScheduledPayments(filterUserId = null) {
                 amountdiff: check.amountDiff,
                 note: cleanNote,
                 updatedat: nowIso
+            });
+
+            // Eng eski qarzni avtomatik yopish
+            await applyPaymentToOldestDebts({
+                adminId,
+                entityType: pType === 'teacher_salary' ? 'teacher' : 'student',
+                entityId: pType === 'teacher_salary' ? tid : sid,
+                amount: p.amount,
+                paymentId: id,
+                paidAt: nowIso
             });
 
             executedCount++;
@@ -293,7 +308,7 @@ async function processDueScheduledPayments(filterUserId = null) {
             const stId = pick(p, 'staffid', 'staffId');
             const st = staffMap[String(stId)];
             const staffName = pick(p, 'staffname', 'staffName') || pick(st, 'fullname', 'fullName') || 'Xodim';
-            const expectedAmount = toSafeMoney(st?.salary || 0);
+            const expectedAmount = toSafeMoney(pick(st, 'paymentamount', 'paymentAmount') || st?.salary || 0);
 
             const check = evaluateAmountAgainstProfile(p.amount, expectedAmount);
             const cleanNote = stripScheduledMarker(p.note);
@@ -307,6 +322,16 @@ async function processDueScheduledPayments(filterUserId = null) {
                 amountdiff: check.amountDiff,
                 note: cleanNote,
                 updatedat: nowIso
+            });
+
+            // Eng eski qarzni avtomatik yopish
+            await applyPaymentToOldestDebts({
+                adminId,
+                entityType: 'staff',
+                entityId: stId,
+                amount: p.amount,
+                paymentId: id,
+                paidAt: nowIso
             });
 
             if (stId) affectedStaffIds.add(String(stId));
