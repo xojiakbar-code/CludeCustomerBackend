@@ -1,6 +1,6 @@
 // ============================================================
 // TEACHER ROUTES (/api/teachers/*) - SUPABASE VERSIYA
-// ⭐ CRUD + avatar + location + telegram bot + lessons saqlash
+// ⭐ CRUD + avatar + location + telegram bot + lessons + to'lov rejasi va qarzlar
 // ============================================================
 
 const ex = require('ex' + 'press');
@@ -16,9 +16,17 @@ const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
 const telegramBot = require('../telegram-bot');
+const {
+    processDueDebts,
+    getDebtsSummaryMap,
+    buildPaymentScheduleFields,
+    normalizePaymentType
+} = require('../services/debtService');
 
-// ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
+const OPTIONAL_TEACHER_COLS = new Set([
+    'paymenttype', 'paymentamount', 'paymentstartdate', 'paymentanchor', 'nextpaymentdate'
+]);
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -37,6 +45,36 @@ function teacherIdOf(row) {
     return pick(row, 'teacherid', 'teacherId', 'teacher_id');
 }
 
+function extractMissingColumn(error) {
+    if (!error) return null;
+    const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`;
+    const m1 = msg.match(/Could not find the '([^']+)' column/i);
+    if (m1 && m1[1]) return m1[1];
+    const m2 = msg.match(/column "([^"]+)" of relation/i);
+    if (m2 && m2[1]) return m2[1];
+    return null;
+}
+
+async function safeWriteTeacher(mode, payload, id = null) {
+    const data = { ...payload };
+    for (let i = 0; i <= OPTIONAL_TEACHER_COLS.size + 1; i++) {
+        const res = mode === 'insert'
+            ? await supabase.from('teachers').insert(data)
+            : await supabase.from('teachers').update(data).eq('id', String(id));
+        if (!res.error) return res;
+
+        const missingCol = extractMissingColumn(res.error);
+        if (missingCol && OPTIONAL_TEACHER_COLS.has(missingCol.toLowerCase())) {
+            const key = Object.keys(data).find(k => k.toLowerCase() === missingCol.toLowerCase());
+            if (key) {
+                delete data[key];
+                continue;
+            }
+        }
+        throw res.error;
+    }
+}
+
 function normalizeLessonsArray(rawLessons, fallbackSubject = '') {
     if (!Array.isArray(rawLessons)) return [];
     return rawLessons
@@ -50,7 +88,6 @@ function normalizeLessonsArray(rawLessons, fallbackSubject = '') {
         }));
 }
 
-// Bitta o'qituvchini topish — id + admin bo'yicha, variantlarni sinaydi
 async function getTeacher(id, userId) {
     for (const col of ADMIN_COLS) {
         const { data, error } = await supabase.from('teachers').select('*').eq('id', id).eq(col, userId).maybeSingle();
@@ -62,9 +99,9 @@ async function getTeacher(id, userId) {
     return null;
 }
 
-// Bazadagi qatorni frontend kutgan ko'rinishga o'tkazadi.
-function toClient(row) {
+function toClient(row, debtInfo = null) {
     if (!row) return row;
+    const pAmount = Number(pick(row, 'paymentamount', 'paymentAmount')) || Number(row.salary || 0);
     const out = {
         ...row,
         _id: String(rowId(row)),
@@ -73,6 +110,13 @@ function toClient(row) {
         fullname: pick(row, 'fullname', 'fullName') || '',
         birthDate: pick(row, 'birthdate', 'birthDate') || '',
         workingHours: pick(row, 'workinghours', 'workingHours') || '0:00',
+        paymentType: normalizePaymentType(pick(row, 'paymenttype', 'paymentType')),
+        paymentAmount: pAmount,
+        paymentStartDate: pick(row, 'paymentstartdate', 'paymentStartDate') || null,
+        paymentAnchor: pick(row, 'paymentanchor', 'paymentAnchor') || null,
+        nextPaymentDate: pick(row, 'nextpaymentdate', 'nextPaymentDate') || null,
+        unpaidDebtCount: debtInfo ? (debtInfo.unpaidCount || 0) : (row.unpaidDebtCount || 0),
+        unpaidDebtAmount: debtInfo ? (debtInfo.unpaidAmount || 0) : (row.unpaidDebtAmount || 0),
         createdAt: pick(row, 'createdat', 'createdAt') || null,
         updatedAt: pick(row, 'updatedat', 'updatedAt') || null
     };
@@ -91,19 +135,26 @@ function toClient(row) {
 }
 
 async function saveTeacher(id, patch) {
-    const { error } = await supabase.from('teachers').update({ ...patch, updatedat: new Date().toISOString() }).eq('id', id);
-    if (error) throw error;
+    await safeWriteTeacher('update', { ...patch, updatedat: new Date().toISOString() }, id);
 }
 
 // ============================================================
-// GET /api/teachers — barcha o'qituvchilar
+// GET /api/teachers — barcha o'qituvchilar + qarzlar
 // ============================================================
 router.get('/', authAdminCustomer, async (req, res) => {
     try {
         const { search, status, includeLessons } = req.query;
         const userId = req.userId;
 
-        const { data: list, error } = await supabase.from('teachers').select('*').limit(500);
+        await processDueDebts({ adminId: userId, entityType: 'teacher' });
+
+        const [{ data: list, error }, debtSummary, studentsRes, groupsRes, paysRes] = await Promise.all([
+            supabase.from('teachers').select('*').limit(500),
+            getDebtsSummaryMap(userId, 'teacher'),
+            supabase.from('students').select('*').limit(1000),
+            supabase.from('groups').select('*').limit(1000),
+            supabase.from('payments').select('*').limit(1000)
+        ]);
         if (error) throw error;
 
         let teachers = (list || []).filter(t => String(adminVal(t)) === String(userId));
@@ -119,36 +170,49 @@ router.get('/', authAdminCustomer, async (req, res) => {
             );
         }
 
-        const { data: allStudents } = await supabase.from('students').select('*').limit(1000);
-        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
-        const { data: allPays } = await supabase.from('payments').select('*').limit(1000);
+        const allStudents = studentsRes.data || [];
+        const allGroups = groupsRes.data || [];
+        const allPays = paysRes.data || [];
 
-        for (let t of teachers) {
+        const mapped = teachers.map(t => {
             const tid = String(rowId(t));
-            const students = (allStudents || []).filter(s => String(teacherIdOf(s)) === tid);
-            const groups = (allGroups || []).filter(g => String(teacherIdOf(g)) === tid);
-            const pays = (allPays || []).filter(p => String(teacherIdOf(p)) === tid && (p.status || '') === 'paid');
+            const students = allStudents.filter(s => String(teacherIdOf(s)) === tid);
+            const groups = allGroups.filter(g => String(teacherIdOf(g)) === tid);
+            const pays = allPays.filter(p =>
+                String(teacherIdOf(p)) === tid &&
+                (p.status || '') === 'paid' &&
+                pick(p, 'paymenttype', 'paymentType') === 'teacher_salary'
+            );
 
-            const totalPaid = (pays || []).reduce((s, p) => s + (p.amount || 0), 0);
+            const totalPaid = pays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+            const debtInfo = debtSummary.byEntity[`teacher:${tid}`] || { unpaidCount: 0, unpaidAmount: 0 };
 
-            t._id = tid;
-            t.id = tid;
-            t.fullName = pick(t, 'fullname', 'fullName') || '';
-            t.fullname = pick(t, 'fullname', 'fullName') || '';
-            t.studentCount = students.length;
-            t.groupCount = groups.length;
-            t.totalPaid = totalPaid;
-            t.remaining = Math.max(0, (t.salary || 0) - totalPaid);
-            delete t.password;
+            const enriched = {
+                ...t,
+                _id: tid,
+                id: tid,
+                studentCount: students.length,
+                groupCount: groups.length,
+                totalPaid,
+                remaining: Math.max(0, (Number(t.salary) || 0) - totalPaid)
+            };
 
             if (includeLessons === 'false') {
-                delete t.lessons;
+                delete enriched.lessons;
             } else {
-                t.lessons = Array.isArray(t.lessons) ? t.lessons : [];
+                enriched.lessons = Array.isArray(t.lessons) ? t.lessons : [];
             }
-        }
 
-        res.json({ success: true, count: teachers.length, data: teachers.map(toClient) });
+            return toClient(enriched, debtInfo);
+        });
+
+        res.json({
+            success: true,
+            count: mapped.length,
+            totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
+            totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            data: mapped
+        });
     } catch (error) {
         console.error('❌ Teachers:', error);
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message, data: [] });
@@ -235,7 +299,7 @@ router.put('/:id/location', authAdminCustomer, async (req, res) => {
 });
 
 // ============================================================
-// GET /api/teachers/:id — bitta o'qituvchi
+// GET /api/teachers/:id — bitta o'qituvchi + to'lovlar + qarzlar
 // ============================================================
 router.get('/:id', authAdminCustomer, async (req, res) => {
     try {
@@ -243,31 +307,51 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         const userId = req.userId;
         if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
 
+        await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: id });
+
         const teacher = await getTeacher(id, userId);
         if (!teacher) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const { data: allStudents } = await supabase.from('students').select('*').limit(1000);
-        const { data: allPayments } = await supabase.from('payments').select('*').limit(1000);
-        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
+        const [studentsRes, paymentsRes, groupsRes, debtSummary] = await Promise.all([
+            supabase.from('students').select('*').limit(1000),
+            supabase.from('payments').select('*').limit(1000),
+            supabase.from('groups').select('*').limit(1000),
+            getDebtsSummaryMap(userId, 'teacher')
+        ]);
 
-        const students = (allStudents || []).filter(s => String(teacherIdOf(s)) === String(id));
-        const payments = (allPayments || []).filter(p => String(teacherIdOf(p)) === String(id) && (p.status || '') === 'paid');
-        const groups = (allGroups || []).filter(g => String(teacherIdOf(g)) === String(id) && (g.status || '') === 'active');
+        const students = (studentsRes.data || []).filter(s => String(teacherIdOf(s)) === String(id));
+        const allTeacherPayments = (paymentsRes.data || []).filter(p => String(teacherIdOf(p)) === String(id));
+        const salaryPayments = allTeacherPayments.filter(p => pick(p, 'paymenttype', 'paymentType') === 'teacher_salary');
+        const paidSalaryPayments = salaryPayments.filter(p => (p.status || '') === 'paid');
+        const groups = (groupsRes.data || []).filter(g => String(teacherIdOf(g)) === String(id) && (g.status || '') === 'active');
 
         students.forEach(s => delete s.password);
 
-        teacher._id = String(rowId(teacher));
-        teacher.fullName = pick(teacher, 'fullname', 'fullName') || '';
-        teacher.students = students || [];
-        teacher.studentCount = students.length;
-        teacher.totalPaid = payments.reduce((sum, p) => sum + (p.amount || 0), 0);
-        teacher.remaining = Math.max(0, (teacher.salary || 0) - teacher.totalPaid);
-        teacher.groups = groups || [];
-        teacher.groupCount = groups.length;
-        teacher.lessons = Array.isArray(teacher.lessons) ? teacher.lessons : [];
-        delete teacher.password;
+        const debtInfo = debtSummary.byEntity[`teacher:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0, debts: [] };
+        const totalPaid = paidSalaryPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
-        res.json({ success: true, data: toClient(teacher) });
+        const enriched = {
+            ...teacher,
+            _id: String(rowId(teacher)),
+            students: students || [],
+            studentCount: students.length,
+            totalPaid,
+            remaining: Math.max(0, (Number(teacher.salary) || 0) - totalPaid),
+            groups: groups || [],
+            groupCount: groups.length,
+            lessons: Array.isArray(teacher.lessons) ? teacher.lessons : [],
+            salaryPayments: salaryPayments.map(p => ({
+                ...p,
+                id: String(rowId(p)),
+                _id: String(rowId(p)),
+                paymentMethod: pick(p, 'paymentmethod', 'paymentMethod') || 'cash',
+                paidAt: pick(p, 'paidat', 'paidAt') || pick(p, 'createdat', 'createdAt'),
+                paymentType: pick(p, 'paymenttype', 'paymentType')
+            })),
+            debts: debtInfo.debts
+        };
+
+        res.json({ success: true, data: toClient(enriched, debtInfo) });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -278,7 +362,11 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
 // ============================================================
 router.post('/', authAdminCustomer, async (req, res) => {
     try {
-        const { fullName, email, password, phone, subject, gender, description, birthDate, salary, status, workingHours, lessons } = req.body;
+        const {
+            fullName, email, password, phone, subject, gender,
+            description, birthDate, salary, status, workingHours, lessons,
+            paymentType, paymentAmount, paymentStartDate
+        } = req.body;
         const userId = req.userId;
 
         if (!fullName || !email || !password) {
@@ -293,6 +381,16 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const newId = crypto.randomUUID();
         const normalizedLessons = normalizeLessonsArray(lessons, subject || '');
 
+        const finalAmount = Number(paymentAmount !== undefined ? paymentAmount : salary) || 0;
+        const nextStatus = status || 'active';
+        const scheduleFields = buildPaymentScheduleFields({
+            paymentType,
+            paymentAmount: finalAmount,
+            paymentStartDate,
+            existingRow: null,
+            nextStatus
+        });
+
         const teacher = {
             id: newId,
             fullname: fullName.trim(),
@@ -303,23 +401,28 @@ router.post('/', authAdminCustomer, async (req, res) => {
             gender: gender || 'male',
             description: description || '',
             birthdate: birthDate || null,
-            salary: Number(salary) || 0,
+            salary: finalAmount,
             workinghours: workingHours || '0:00',
             admincustomerid: userId,
             students: [],
-            status: status || 'active',
+            status: nextStatus,
             avatar: null,
             location: null,
             lessons: normalizedLessons,
             telegram: null,
+            ...scheduleFields,
             createdat: new Date().toISOString(),
             updatedat: new Date().toISOString()
         };
 
-        const { error } = await supabase.from('teachers').insert(teacher);
-        if (error) throw error;
+        await safeWriteTeacher('insert', teacher);
 
-        res.status(201).json({ success: true, message: 'Yaratildi!', data: toClient(teacher) });
+        if (nextStatus === 'active' && teacher.nextpaymentdate) {
+            await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: newId });
+        }
+
+        const fresh = await getTeacher(newId, userId);
+        res.status(201).json({ success: true, message: 'Yaratildi!', data: toClient(fresh || teacher) });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -332,7 +435,11 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { fullName, email, phone, subject, gender, description, birthDate, salary, status, password, workingHours, lessons } = req.body;
+        const {
+            fullName, email, phone, subject, gender, description,
+            birthDate, salary, status, password, workingHours, lessons,
+            paymentType, paymentAmount, paymentStartDate
+        } = req.body;
 
         if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
         const teacher = await getTeacher(id, userId);
@@ -344,6 +451,22 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             if (existing) return res.status(400).json({ success: false, message: 'Email band!' });
         }
 
+        const rawAmount = paymentAmount !== undefined && paymentAmount !== null && paymentAmount !== ''
+            ? paymentAmount
+            : salary;
+        const finalAmount = (rawAmount !== undefined && rawAmount !== null && rawAmount !== '')
+            ? (Number(rawAmount) || 0)
+            : (Number(teacher.salary) || 0);
+        const nextStatus = status || teacher.status || 'active';
+
+        const scheduleFields = buildPaymentScheduleFields({
+            paymentType,
+            paymentAmount: finalAmount,
+            paymentStartDate,
+            existingRow: teacher,
+            nextStatus
+        });
+
         const updateData = {
             fullname: fullName !== undefined ? (fullName.trim() || pick(teacher, 'fullname', 'fullName')) : pick(teacher, 'fullname', 'fullName'),
             email: email !== undefined ? (email.toLowerCase().trim() || teacher.email) : teacher.email,
@@ -352,9 +475,10 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             gender: gender || teacher.gender || 'male',
             description: description !== undefined ? description : (teacher.description || ''),
             birthdate: birthDate !== undefined ? (birthDate || null) : (pick(teacher, 'birthdate', 'birthDate') || null),
-            salary: (salary !== undefined && salary !== null) ? (Number(salary) || 0) : (teacher.salary || 0),
-            status: status || teacher.status,
+            salary: finalAmount,
+            status: nextStatus,
             workinghours: workingHours || pick(teacher, 'workinghours', 'workingHours') || '0:00',
+            ...scheduleFields,
             updatedat: new Date().toISOString()
         };
 
@@ -367,6 +491,11 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         }
 
         await saveTeacher(id, updateData);
+
+        if (nextStatus === 'active' && updateData.nextpaymentdate) {
+            await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: id });
+        }
+
         const { data: updated } = await supabase.from('teachers').select('*').eq('id', id).maybeSingle();
         res.json({ success: true, message: 'Yangilandi!', data: toClient(updated) });
     } catch (error) {
@@ -403,11 +532,13 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
         }
 
         if (studentIds.length > 0) {
+            await supabase.from('debts').delete().eq('entitytype', 'student').in('entityid', studentIds);
             await supabase.from('studentlessons').delete().in('studentid', studentIds);
             await supabase.from('attendances').delete().in('studentid', studentIds);
             await supabase.from('payments').delete().in('studentid', studentIds);
         }
 
+        await supabase.from('debts').delete().eq('entitytype', 'teacher').eq('entityid', String(id));
         await supabase.from('students').delete().eq('teacherid', id);
         await supabase.from('attendances').delete().eq('teacherid', id);
         await supabase.from('payments').delete().eq('teacherid', id);
