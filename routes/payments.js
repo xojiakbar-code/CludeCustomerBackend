@@ -18,7 +18,7 @@ const {
     safeSupabaseInsert,
     safeSupabaseUpdate
 } = require('../services/paymentScheduler');
-const { applyPaymentToOldestDebts } = require('../services/debtService');
+const { applyPaymentToOldestDebts, fetchAllRows } = require('../services/debtService');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -97,14 +97,14 @@ router.get('/', authAdminCustomer, async (req, res) => {
 
         await processDueScheduledPayments(userId);
 
-        const [teachersRes, studentsRes, paymentsRes] = await Promise.all([
-            supabase.from('teachers').select('*').limit(1000),
-            supabase.from('students').select('*').limit(1000),
-            supabase.from('payments').select('*').limit(1000)
+        const [teacherRows, studentRows, paymentRows] = await Promise.all([
+            fetchAllRows(() => supabase.from('teachers').select('*').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('students').select('*').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('payments').select('*').order('id', { ascending: true }))
         ]);
 
-        const teachers = (teachersRes.data || []).filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId));
-        const students = (studentsRes.data || []).filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId));
+        const teachers = teacherRows.filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId));
+        const students = studentRows.filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId));
 
         const teacherNameMap = {};
         const teacherSubjectMap = {};
@@ -124,7 +124,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
             studentMonthlyMap[sid] = toSafeMoney(pick(s, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment') || 0);
         });
 
-        let list = (paymentsRes.data || [])
+        let list = paymentRows
             .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId))
             .map(outPayment);
 
