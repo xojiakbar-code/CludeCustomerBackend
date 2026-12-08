@@ -1,7 +1,6 @@
 // ============================================================
 // STAFF ROUTES (/api/staff/*) - SUPABASE VERSIYA
-// ⭐ CRUD + avatar + location + attendance + telegram + payments (sub)
-// ⭐ Rejalashtirilgan to'lovlar + maosh solishtirish + xavfsiz yozish
+// ⭐ CRUD + avatar + location + attendance + telegram + payments + debts
 // ============================================================
 
 const ex = require('ex' + 'press');
@@ -17,6 +16,13 @@ const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
 const telegramBot = require('../telegram-bot');
+const {
+    processDueDebts,
+    getDebtsSummaryMap,
+    applyPaymentToOldestDebts,
+    buildPaymentScheduleFields,
+    normalizePaymentType
+} = require('../services/debtService');
 
 let paymentScheduler = {};
 try {
@@ -25,7 +31,6 @@ try {
     console.warn('⚠️ paymentScheduler yuklanmadi:', e.message);
 }
 
-// ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
 const OPTIONAL_STAFF_PAYMENT_COLS = new Set([
     'scheduledat',
@@ -33,6 +38,9 @@ const OPTIONAL_STAFF_PAYMENT_COLS = new Set([
     'amountcheck',
     'amountdiff',
     'executedat'
+]);
+const OPTIONAL_STAFF_COLS = new Set([
+    'paymenttype', 'paymentamount', 'paymentstartdate', 'paymentanchor', 'nextpaymentdate'
 ]);
 const ALLOWED_PAYMENT_STATUSES = new Set(['paid', 'pending', 'unpaid', 'cancelled']);
 const SCHEDULE_TAG_REGEX = /\[__SCHEDULED__:([^\]]+)\]/;
@@ -53,9 +61,6 @@ function rowId(row) {
     return pick(row, 'id', '_id');
 }
 
-// ============================================================
-// ANIQ PUL VA REJA YORDAMCHILARI
-// ============================================================
 function toTiyin(value) {
     const num = Number(value);
     if (!Number.isFinite(num)) return 0;
@@ -145,6 +150,26 @@ function extractMissingColumn(error) {
     const pgMatch = msg.match(/column "([^"]+)" of relation "[^"]+" does not exist/i);
     if (pgMatch && pgMatch[1]) return pgMatch[1];
     return null;
+}
+
+async function safeWriteStaff(mode, payload, id = null) {
+    const data = { ...payload };
+    for (let i = 0; i <= OPTIONAL_STAFF_COLS.size + 1; i++) {
+        const res = mode === 'insert'
+            ? await supabase.from('staff').insert(data)
+            : await supabase.from('staff').update(data).eq('id', String(id));
+        if (!res.error) return res;
+
+        const missingCol = extractMissingColumn(res.error);
+        if (missingCol && OPTIONAL_STAFF_COLS.has(missingCol.toLowerCase())) {
+            const key = Object.keys(data).find(k => k.toLowerCase() === missingCol.toLowerCase());
+            if (key) {
+                delete data[key];
+                continue;
+            }
+        }
+        throw res.error;
+    }
 }
 
 async function safeInsertStaffPayment(payload) {
@@ -285,25 +310,21 @@ function toClientStaffPayment(row, staff) {
     };
 }
 
-// Bitta xodimni topish — id + admin bo'yicha, variantlarni sinaydi
 async function getStaff(id, userId) {
-    // 1) id + admin ustuni bilan
     for (const col of ADMIN_COLS) {
         const { data, error } = await supabase.from('staff').select('*').eq('id', id).eq(col, userId).maybeSingle();
         if (!error && data) return data;
         if (error && error.code !== '42703') break;
     }
-    // 2) Faqat id bilan
     const { data } = await supabase.from('staff').select('*').eq('id', id).maybeSingle();
     if (data && String(adminVal(data)) === String(userId)) return data;
     if (data && !adminVal(data)) return data;
     return null;
 }
 
-// Bazadagi qatorni frontend kutgan ko'rinishga o'tkazadi.
-// ❗ Bot token va parol xeshi brauzerga HECH QACHON yuborilmaydi.
-function toClient(row) {
+function toClient(row, debtInfo = null) {
     if (!row) return row;
+    const pAmount = Number(pick(row, 'paymentamount', 'paymentAmount')) || Number(row.salary || 0);
     const out = {
         ...row,
         _id: String(rowId(row)),
@@ -314,6 +335,13 @@ function toClient(row) {
         workDays: pick(row, 'workdays', 'workDays') || [],
         paidAmount: pick(row, 'paidamount', 'paidAmount') || 0,
         lastPayment: pick(row, 'lastpayment', 'lastPayment') || null,
+        paymentType: normalizePaymentType(pick(row, 'paymenttype', 'paymentType')),
+        paymentAmount: pAmount,
+        paymentStartDate: pick(row, 'paymentstartdate', 'paymentStartDate') || null,
+        paymentAnchor: pick(row, 'paymentanchor', 'paymentAnchor') || null,
+        nextPaymentDate: pick(row, 'nextpaymentdate', 'nextPaymentDate') || null,
+        unpaidDebtCount: debtInfo ? (debtInfo.unpaidCount || 0) : 0,
+        unpaidDebtAmount: debtInfo ? (debtInfo.unpaidAmount || 0) : 0,
         createdAt: pick(row, 'createdat', 'createdAt') || null,
         updatedAt: pick(row, 'updatedat', 'updatedAt') || null
     };
@@ -331,14 +359,19 @@ function toClient(row) {
 }
 
 // ============================================================
-// GET /api/staff — barcha xodimlar
+// GET /api/staff — barcha xodimlar + qarzlar
 // ============================================================
 router.get('/', authAdminCustomer, async (req, res) => {
     try {
         const userId = req.userId;
         const { search, position, status } = req.query;
 
-        const { data, error } = await supabase.from('staff').select('*').limit(500);
+        await processDueDebts({ adminId: userId, entityType: 'staff' });
+
+        const [{ data, error }, debtSummary] = await Promise.all([
+            supabase.from('staff').select('*').limit(500),
+            getDebtsSummaryMap(userId, 'staff')
+        ]);
         if (error) throw error;
 
         let staff = (data || []).filter(s => String(adminVal(s)) === String(userId));
@@ -356,12 +389,22 @@ router.get('/', authAdminCustomer, async (req, res) => {
             );
         }
 
-        staff = staff.map(toClient);
+        staff = staff.map(s => {
+            const sid = String(rowId(s));
+            const info = debtSummary.byEntity[`staff:${sid}`] || { unpaidCount: 0, unpaidAmount: 0 };
+            return toClient(s, info);
+        });
 
-        res.json({ success: true, count: staff.length, data: staff });
+        res.json({
+            success: true,
+            count: staff.length,
+            totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
+            totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            data: staff
+        });
     } catch (error) {
         console.error('❌ Staff:', error);
-        res.json({ success: true, count: 0, data: [] });
+        res.json({ success: true, count: 0, totalUnpaidDebtCount: 0, totalUnpaidDebtAmount: 0, data: [] });
     }
 });
 
@@ -588,8 +631,16 @@ router.post('/:id/payments', authAdminCustomer, async (req, res) => {
         const { error } = await safeInsertStaffPayment(payment);
         if (error) throw error;
 
-        // Agar rejalashtirilgan vaqt allaqachon kelgan bo'lsa — darhol ijro etamiz
-        if (effectiveStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
+        if (effectiveStatus === 'paid') {
+            await applyPaymentToOldestDebts({
+                adminId: userId,
+                entityType: 'staff',
+                entityId: id,
+                amount: payment.amount,
+                paymentId: payment.id,
+                paidAt: payment.paidat
+            });
+        } else if (effectiveStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
             if (typeof paymentScheduler.processDueScheduledPayments === 'function') {
                 await paymentScheduler.processDueScheduledPayments(userId);
             }
@@ -695,7 +746,16 @@ router.put('/:id/payments/:paymentId', authAdminCustomer, async (req, res) => {
         const { error } = await safeUpdateStaffPayment(paymentId, id, updateData);
         if (error) throw error;
 
-        if (nextStatus === 'pending' && nextScheduledIso && new Date(nextScheduledIso).getTime() <= Date.now()) {
+        if (existing.status !== 'paid' && nextStatus === 'paid') {
+            await applyPaymentToOldestDebts({
+                adminId: userId,
+                entityType: 'staff',
+                entityId: id,
+                amount: updateData.amount,
+                paymentId: String(paymentId),
+                paidAt: updateData.paidat || nowIso
+            });
+        } else if (nextStatus === 'pending' && nextScheduledIso && new Date(nextScheduledIso).getTime() <= Date.now()) {
             if (typeof paymentScheduler.processDueScheduledPayments === 'function') {
                 await paymentScheduler.processDueScheduledPayments(userId);
             }
@@ -742,7 +802,7 @@ router.delete('/:id/payments/:paymentId', authAdminCustomer, async (req, res) =>
 });
 
 // ============================================================
-// GET /api/staff/:id — bitta xodim
+// GET /api/staff/:id — bitta xodim + to'lovlar + qarzlar
 // ============================================================
 router.get('/:id', authAdminCustomer, async (req, res) => {
     try {
@@ -753,18 +813,32 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         if (typeof paymentScheduler.processDueScheduledPayments === 'function') {
             await paymentScheduler.processDueScheduledPayments(userId);
         }
+        await processDueDebts({ adminId: userId, entityType: 'staff', entityId: id });
 
         const staff = await getStaff(id, userId);
         if (!staff) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const { data: allPay } = await supabase.from('staffpayments').select('*').limit(500);
+        const [{ data: allPay }, debtSummary] = await Promise.all([
+            supabase.from('staffpayments').select('*').limit(500),
+            getDebtsSummaryMap(userId, 'staff')
+        ]);
+
         const payments = (allPay || [])
             .filter(p => String(pick(p, 'staffid', 'staffId', 'staff_id')) === String(id))
             .map(p => toClientStaffPayment(p, staff));
 
         payments.sort((a, b) => new Date(pick(b, 'paidat', 'paidAt') || 0) - new Date(pick(a, 'paidat', 'paidAt') || 0));
 
-        res.json({ success: true, data: { ...toClient(staff), paymentHistory: payments } });
+        const info = debtSummary.byEntity[`staff:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0, debts: [] };
+
+        res.json({
+            success: true,
+            data: {
+                ...toClient(staff, info),
+                paymentHistory: payments,
+                debts: info.debts
+            }
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -779,12 +853,13 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const {
             fullName, position, phone, salary, status, gender,
             birthDate, description, workDays,
-            botToken, channelId, botPassword
+            botToken, channelId, botPassword,
+            paymentType, paymentAmount, paymentStartDate
         } = req.body;
 
-        const parsedSalary = Number(salary);
-        if (!fullName || !position || !salary) return res.status(400).json({ success: false, message: 'Majburiy maydonlar!' });
-        if (!Number.isFinite(parsedSalary) || parsedSalary <= 0) return res.status(400).json({ success: false, message: 'Maosh 0 dan katta!' });
+        const parsedAmount = Number(paymentAmount !== undefined ? paymentAmount : salary);
+        if (!fullName || !position || !parsedAmount) return res.status(400).json({ success: false, message: 'Majburiy maydonlar!' });
+        if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return res.status(400).json({ success: false, message: 'Summa 0 dan katta!' });
 
         let telegramData = null;
 
@@ -826,13 +901,23 @@ router.post('/', authAdminCustomer, async (req, res) => {
             };
         }
 
+        const nextStatus = status || 'active';
+        const roundedAmount = Math.round(parsedAmount);
+        const scheduleFields = buildPaymentScheduleFields({
+            paymentType,
+            paymentAmount: roundedAmount,
+            paymentStartDate,
+            existingRow: null,
+            nextStatus
+        });
+
         const staff = {
             id: crypto.randomUUID(),
             fullname: fullName.trim(),
             position,
             phone: phone || '',
-            salary: Math.round(parsedSalary),
-            status: status || 'active',
+            salary: roundedAmount,
+            status: nextStatus,
             gender: gender || '',
             birthdate: birthDate || null,
             description: description || '',
@@ -843,19 +928,25 @@ router.post('/', authAdminCustomer, async (req, res) => {
             avatar: null,
             location: null,
             telegram: telegramData || null,
+            ...scheduleFields,
             createdat: new Date().toISOString(),
             updatedat: new Date().toISOString()
         };
 
-        const { error } = await supabase.from('staff').insert(staff);
-        if (error) throw error;
+        await safeWriteStaff('insert', staff);
+
+        if (nextStatus === 'active' && staff.nextpaymentdate) {
+            await processDueDebts({ adminId: userId, entityType: 'staff', entityId: staff.id });
+        }
+
+        const fresh = await getStaff(staff.id, userId);
 
         res.status(201).json({
             success: true,
             message: telegramData
                 ? '✅ Xodim va bot sozlamalari yaratildi!'
                 : '✅ Xodim yaratildi!',
-            data: toClient(staff)
+            data: toClient(fresh || staff)
         });
     } catch (error) {
         console.error('❌ Staff create xatosi:', error);
@@ -873,7 +964,8 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         const {
             fullName, position, phone, salary, status, gender,
             birthDate, description, workDays, paidAmount, lastPayment,
-            botToken, channelId, botPassword
+            botToken, channelId, botPassword,
+            paymentType, paymentAmount, paymentStartDate
         } = req.body;
 
         if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
@@ -881,20 +973,35 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         const existing = await getStaff(id, userId);
         if (!existing) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const parsedSalary = salary !== undefined && salary !== null && salary !== ''
-            ? Number(salary)
+        const rawAmt = paymentAmount !== undefined && paymentAmount !== null && paymentAmount !== ''
+            ? paymentAmount
+            : salary;
+        const parsedSalary = rawAmt !== undefined && rawAmt !== null && rawAmt !== ''
+            ? Number(rawAmt)
             : Number(existing.salary || 0);
+
+        const nextStatus = status || existing.status || 'active';
+        const finalAmount = Number.isFinite(parsedSalary) && parsedSalary > 0 ? Math.round(parsedSalary) : existing.salary;
+
+        const scheduleFields = buildPaymentScheduleFields({
+            paymentType,
+            paymentAmount: finalAmount,
+            paymentStartDate,
+            existingRow: existing,
+            nextStatus
+        });
 
         const updateData = {
             fullname: fullName?.trim() || pick(existing, 'fullname', 'fullName'),
             position: position || existing.position,
             phone: phone !== undefined ? phone : (existing.phone || ''),
-            salary: Number.isFinite(parsedSalary) && parsedSalary > 0 ? Math.round(parsedSalary) : existing.salary,
-            status: status || existing.status,
+            salary: finalAmount,
+            status: nextStatus,
             gender: gender !== undefined ? gender : existing.gender || '',
             birthdate: birthDate !== undefined ? birthDate : pick(existing, 'birthdate', 'birthDate') || null,
             description: description !== undefined ? description : existing.description || '',
             workdays: workDays !== undefined ? workDays : pick(existing, 'workdays', 'workDays') || [],
+            ...scheduleFields,
             updatedat: new Date().toISOString()
         };
 
@@ -936,9 +1043,13 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             };
         }
 
-        const { error: updateError } = await supabase.from('staff').update(updateData).eq('id', id);
-        if (updateError) throw updateError;
-        const { data: updated } = await supabase.from('staff').select('*').eq('id', id).maybeSingle();
+        await safeWriteStaff('update', updateData, id);
+
+        if (nextStatus === 'active' && updateData.nextpaymentdate) {
+            await processDueDebts({ adminId: userId, entityType: 'staff', entityId: id });
+        }
+
+        const updated = await getStaff(id, userId);
         res.json({ success: true, message: 'Yangilandi!', data: toClient(updated) });
     } catch (error) {
         console.error('❌ Staff update xatosi:', error);
@@ -970,6 +1081,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
             } catch (e) {}
         }
 
+        await supabase.from('debts').delete().eq('entitytype', 'staff').eq('entityid', String(id));
         await supabase.from('staff').delete().eq('id', id);
         await supabase.from('staffpayments').delete().eq('staffid', id);
         await supabase.from('attendances').delete().eq('staffid', id);
@@ -990,30 +1102,15 @@ router.post('/:id/telegram', authAdminCustomer, async (req, res) => {
         const { botToken, channelId, botPassword } = req.body;
         const userId = req.userId;
 
-        if (!id) {
-            return res.status(400).json({ success: false, message: 'ID xato!' });
-        }
-
-        if (!botToken || !channelId || !botPassword) {
-            return res.status(400).json({ success: false, message: 'Token, Kanal ID va Parol majburiy!' });
-        }
-
-        if (!/^-?\d+$/.test(channelId)) {
-            return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan!' });
-        }
-
-        if (botPassword.length < 6) {
-            return res.status(400).json({ success: false, message: 'Parol kamida 6 ta belgi!' });
-        }
+        if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
+        if (!botToken || !channelId || !botPassword) return res.status(400).json({ success: false, message: 'Token, Kanal ID va Parol majburiy!' });
+        if (!/^-?\d+$/.test(channelId)) return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan!' });
+        if (botPassword.length < 6) return res.status(400).json({ success: false, message: 'Parol kamida 6 ta belgi!' });
 
         const staff = await getStaff(id, userId);
-
-        if (!staff) {
-            return res.status(404).json({ success: false, message: 'Xodim topilmadi!' });
-        }
+        if (!staff) return res.status(404).json({ success: false, message: 'Xodim topilmadi!' });
 
         const adminCheck = await telegramBot.checkBotIsAdmin(botToken, channelId);
-
         if (!adminCheck.success) {
             return res.status(400).json({
                 success: false,
@@ -1057,7 +1154,6 @@ router.post('/:id/telegram', authAdminCustomer, async (req, res) => {
                 verified: true
             }
         });
-
     } catch (error) {
         console.error('❌ Staff telegram xatosi:', error);
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
