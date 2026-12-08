@@ -14,6 +14,7 @@ const {
     extractScheduledFromNote,
     stripScheduledMarker
 } = require('../services/paymentScheduler');
+const { fetchAllRows } = require('../services/debtService');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -34,23 +35,22 @@ router.get('/', authAdminCustomer, async (req, res) => {
 
         await processDueScheduledPayments(userId);
 
-        const [payRes, staffRes] = await Promise.all([
-            supabase.from('staffpayments').select('*').limit(1000),
-            supabase.from('staff').select('*').limit(1000)
+        const [payRows, staffRows] = await Promise.all([
+            fetchAllRows(() => supabase.from('staffpayments').select('*').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('staff').select('*').order('id', { ascending: true }))
         ]);
-        if (payRes.error) throw payRes.error;
 
         const staffSalaryMap = {};
         const staffNameMap = {};
-        (staffRes.data || [])
+        staffRows
             .filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) === String(userId))
             .forEach(s => {
                 const sid = String(rowId(s));
-                staffSalaryMap[sid] = toSafeMoney(s.salary || 0);
+                staffSalaryMap[sid] = toSafeMoney(pick(s, 'paymentamount', 'paymentAmount') || s.salary || 0);
                 staffNameMap[sid] = pick(s, 'fullname', 'fullName') || '';
             });
 
-        let payments = (payRes.data || [])
+        let payments = payRows
             .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId))
             .map(p => {
                 const sid = String(pick(p, 'staffid', 'staffId') || '');
