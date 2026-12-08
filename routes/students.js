@@ -17,8 +17,11 @@ const {
     processDueDebts,
     getDebtsSummaryMap,
     buildPaymentScheduleFields,
-    normalizePaymentType
+    normalizePaymentType,
+    fetchAllRows
 } = require('../services/debtService');
+
+const ALLOWED_STATUSES = new Set(['active', 'inactive', 'frozen', 'blocked']);
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -179,13 +182,12 @@ router.get('/', authAdminCustomer, async (req, res) => {
 
         await processDueDebts({ adminId: userId, entityType: 'student' });
 
-        const [{ data: all, error: sErr }, debtSummary, teachersRes, paysRes] = await Promise.all([
-            supabase.from('students').select('*').limit(1000),
+        const [all, debtSummary, teacherRows, payRows] = await Promise.all([
+            fetchAllRows(() => supabase.from('students').select('*').order('id', { ascending: true })),
             getDebtsSummaryMap(userId, 'student'),
-            supabase.from('teachers').select('*').limit(1000),
-            supabase.from('payments').select('*').limit(1000)
+            fetchAllRows(() => supabase.from('teachers').select('*').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('payments').select('*').order('id', { ascending: true }))
         ]);
-        if (sErr) throw new Error('Students o\'qish xatosi: ' + sErr.message);
 
         let students = (all || [])
             .filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId))
@@ -216,12 +218,12 @@ router.get('/', authAdminCustomer, async (req, res) => {
         }
 
         const teacherMap = {};
-        (teachersRes.data || [])
+        (teacherRows || [])
             .filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId))
             .forEach(t => { teacherMap[String(rowId(t))] = t; });
 
         const paidMap = {};
-        (paysRes.data || [])
+        (payRows || [])
             .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId) && p.status === 'paid')
             .forEach(p => {
                 const k = String(pick(p, 'studentid', 'studentId'));
@@ -377,14 +379,14 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
             return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
         }
 
-        const [teacher, paysRes, groupsRes, debtSummary] = await Promise.all([
+        const [teacher, payRows, groupRows, debtSummary] = await Promise.all([
             getTeacherOfStudent(student, userId),
-            supabase.from('payments').select('*').limit(1000),
-            supabase.from('groups').select('*').limit(1000),
+            fetchAllRows(() => supabase.from('payments').select('*').eq('studentid', String(id)).order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('groups').select('*').order('id', { ascending: true })),
             getDebtsSummaryMap(userId, 'student')
         ]);
 
-        const studentPayments = (paysRes.data || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id));
+        const studentPayments = (payRows || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id));
         const paidPayments = studentPayments.filter(p => p.status === 'paid');
 
         const debtInfo = debtSummary.byEntity[`student:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0, debts: [] };
@@ -396,7 +398,7 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         student.yearlyPayment = monthlyPayment * 12;
         student.teacherName = teacher ? (pick(teacher, 'fullname', 'fullName') || 'Noma\'lum') : 'Noma\'lum';
 
-        student.groups = (groupsRes.data || []).filter(g =>
+        student.groups = (groupRows || []).filter(g =>
             g.status === 'active' &&
             (Array.isArray(g.students) ? g.students.map(String) : []).includes(String(id))
         );
@@ -458,7 +460,9 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         const cleanEmail = emailRaw ? String(emailRaw).toLowerCase().trim() : '';
         if (cleanEmail !== '') {
-            const { data: allS } = await supabase.from('students').select('*').limit(1000);
+            const allS = await fetchAllRows(() =>
+                supabase.from('students').select('id, email, admincustomerid').order('id', { ascending: true })
+            );
             const existing = (allS || []).find(s =>
                 (s.email || '').toLowerCase().trim() === cleanEmail &&
                 String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId)
@@ -470,7 +474,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const newId = crypto.randomUUID();
         const nowIso = new Date().toISOString();
         const finalMonthly = parseMoney(paymentAmountRaw !== undefined ? paymentAmountRaw : monthlyRaw);
-        const nextStatus = 'active';
+        const nextStatus = ALLOWED_STATUSES.has(String(body.status || '')) ? String(body.status) : 'active';
 
         const scheduleFields = buildPaymentScheduleFields({
             paymentType,
@@ -519,7 +523,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
         if (!tStudents.map(String).includes(newId)) tStudents.push(newId);
         await supabase.from('teachers').update({ students: tStudents }).eq('id', String(teacherId));
 
-        if (student.nextpaymentdate) {
+        if (nextStatus === 'active' && student.nextpaymentdate) {
             await processDueDebts({ adminId: userId, entityType: 'student', entityId: newId });
         }
 
@@ -570,7 +574,9 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         if (emailRaw !== undefined && emailRaw !== null) {
             const cleanedEmail = String(emailRaw).toLowerCase().trim();
             if (cleanedEmail !== '' && cleanedEmail !== (student.email || '').toLowerCase().trim()) {
-                const { data: allS } = await supabase.from('students').select('*').limit(1000);
+                const allS = await fetchAllRows(() =>
+                    supabase.from('students').select('id, email, admincustomerid').order('id', { ascending: true })
+                );
                 const existing = (allS || []).find(s =>
                     (s.email || '').toLowerCase().trim() === cleanedEmail &&
                     String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId) &&
@@ -700,7 +706,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
             await supabase.from('teachers').update({ students: tStudents }).eq('id', String(pick(student, 'teacherid', 'teacherId')));
         }
 
-        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
+        const allGroups = await fetchAllRows(() => supabase.from('groups').select('*').order('id', { ascending: true }));
         for (const g of (allGroups || [])) {
             const arr = Array.isArray(g.students) ? g.students : [];
             if (arr.map(String).includes(String(id))) {
