@@ -3,11 +3,12 @@
 // ⭐ "Kutilmoqda" to'lovlarni belgilangan sana/vaqtda avtomatik to'laydi
 // ⭐ Qarzlar jadvalini ham har 30 sek tekshirib boradi
 // ⭐ To'lov amalga oshganda eng eski qarzni avtomatik yopadi
+// ⭐ 3 ta server (Render, Abasthan, EthioDeploy) uchun atomik lock bilan
 // ============================================================
 
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
-const { processDueDebts, applyPaymentToOldestDebts } = require('./debtService');
+const { processDueDebts, applyPaymentToOldestDebts, fetchAllRows } = require('./debtService');
 
 const SCHEDULE_TAG_REGEX = /\s*\[__SCHEDULED__:([^\]]+)\]/g;
 
@@ -174,6 +175,31 @@ async function safeSupabaseUpdate(table, id, patch) {
     return { ok: true };
 }
 
+async function safeClaimPendingPayment(table, id, patch) {
+    const payload = { ...patch };
+
+    for (let i = 0; i < 6; i++) {
+        const { data, error } = await supabase
+            .from(table)
+            .update(payload)
+            .eq('id', String(id))
+            .eq('status', 'pending')
+            .select('id');
+
+        if (!error) return Boolean(data && data.length > 0);
+
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && OPTIONAL_PAYMENT_COLS.has(missingCol.toLowerCase())) {
+            const key = Object.keys(payload).find(k => k.toLowerCase() === missingCol.toLowerCase());
+            if (key) delete payload[key];
+            continue;
+        }
+        throw error;
+    }
+
+    return false;
+}
+
 async function createSchedulerNotification({ userId, title, message, type }) {
     try {
         if (!userId) return;
@@ -201,32 +227,30 @@ async function processDueScheduledPayments(filterUserId = null) {
     let executedCount = 0;
 
     try {
-        // Avval vaqti kelgan qarzlarni hisoblaymiz
         await processDueDebts(filterUserId ? { adminId: filterUserId } : {});
 
         const now = new Date();
         const nowMs = now.getTime();
         const nowIso = now.toISOString();
 
-        const [payRes, staffPayRes, studentsRes, teachersRes, staffRes] = await Promise.all([
-            supabase.from('payments').select('*').limit(1000),
-            supabase.from('staffpayments').select('*').limit(1000),
-            supabase.from('students').select('*').limit(1000),
-            supabase.from('teachers').select('*').limit(1000),
-            supabase.from('staff').select('*').limit(1000)
+        const [payRows, staffPayRows, studentRows, teacherRows, staffRows] = await Promise.all([
+            fetchAllRows(() => supabase.from('payments').select('*').eq('status', 'pending').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('staffpayments').select('*').eq('status', 'pending').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('students').select('*').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('teachers').select('*').order('id', { ascending: true })),
+            fetchAllRows(() => supabase.from('staff').select('*').order('id', { ascending: true }))
         ]);
 
         const studentMap = {};
-        (studentsRes.data || []).forEach(s => { studentMap[String(rowId(s))] = s; });
+        studentRows.forEach(s => { studentMap[String(rowId(s))] = s; });
 
         const teacherMap = {};
-        (teachersRes.data || []).forEach(t => { teacherMap[String(rowId(t))] = t; });
+        teacherRows.forEach(t => { teacherMap[String(rowId(t))] = t; });
 
         const staffMap = {};
-        (staffRes.data || []).forEach(s => { staffMap[String(rowId(s))] = s; });
+        staffRows.forEach(s => { staffMap[String(rowId(s))] = s; });
 
-        // 1) Student va Teacher to'lovlari
-        const duePayments = (payRes.data || []).filter(p => {
+        const duePayments = payRows.filter(p => {
             if (filterUserId && String(pick(p, 'admincustomerid', 'adminCustomerId')) !== String(filterUserId)) return false;
             if (p.status !== 'pending') return false;
             const sched = pick(p, 'scheduledat', 'scheduledAt') || extractScheduledFromNote(p.note);
@@ -258,7 +282,7 @@ async function processDueScheduledPayments(filterUserId = null) {
             const check = evaluateAmountAgainstProfile(p.amount, expectedAmount);
             const cleanNote = stripScheduledMarker(p.note);
 
-            await safeSupabaseUpdate('payments', id, {
+            const claimed = await safeClaimPendingPayment('payments', id, {
                 status: 'paid',
                 paidat: nowIso,
                 executedat: nowIso,
@@ -269,7 +293,8 @@ async function processDueScheduledPayments(filterUserId = null) {
                 updatedat: nowIso
             });
 
-            // Eng eski qarzni avtomatik yopish
+            if (!claimed) continue;
+
             await applyPaymentToOldestDebts({
                 adminId,
                 entityType: pType === 'teacher_salary' ? 'teacher' : 'student',
@@ -290,8 +315,7 @@ async function processDueScheduledPayments(filterUserId = null) {
             });
         }
 
-        // 2) Xodim maoshlari (staffpayments)
-        const dueStaffPayments = (staffPayRes.data || []).filter(p => {
+        const dueStaffPayments = staffPayRows.filter(p => {
             if (filterUserId && String(pick(p, 'admincustomerid', 'adminCustomerId')) !== String(filterUserId)) return false;
             if (p.status !== 'pending') return false;
             const sched = pick(p, 'scheduledat', 'scheduledAt') || extractScheduledFromNote(p.note);
@@ -313,7 +337,7 @@ async function processDueScheduledPayments(filterUserId = null) {
             const check = evaluateAmountAgainstProfile(p.amount, expectedAmount);
             const cleanNote = stripScheduledMarker(p.note);
 
-            await safeSupabaseUpdate('staffpayments', id, {
+            const claimed = await safeClaimPendingPayment('staffpayments', id, {
                 status: 'paid',
                 paidat: nowIso,
                 executedat: nowIso,
@@ -324,7 +348,8 @@ async function processDueScheduledPayments(filterUserId = null) {
                 updatedat: nowIso
             });
 
-            // Eng eski qarzni avtomatik yopish
+            if (!claimed) continue;
+
             await applyPaymentToOldestDebts({
                 adminId,
                 entityType: 'staff',
@@ -346,15 +371,15 @@ async function processDueScheduledPayments(filterUserId = null) {
             });
         }
 
-        // Xodimlarning umumiy paidamount qiymatini yangilash
         for (const stId of affectedStaffIds) {
-            const { data: allPaid } = await supabase
-                .from('staffpayments')
-                .select('amount, status')
-                .eq('staffid', stId);
-            const totalPaid = (allPaid || [])
-                .filter(item => item.status === 'paid')
-                .reduce((sum, item) => sum + toSafeMoney(item.amount), 0);
+            const allPaid = await fetchAllRows(() =>
+                supabase
+                    .from('staffpayments')
+                    .select('amount, status')
+                    .eq('staffid', stId)
+                    .eq('status', 'paid')
+            );
+            const totalPaid = allPaid.reduce((sum, item) => sum + toSafeMoney(item.amount), 0);
 
             await supabase
                 .from('staff')
