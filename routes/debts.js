@@ -11,7 +11,8 @@ const {
     processDueDebts,
     getDebtsSummaryMap,
     payDebtById,
-    outDebt
+    outDebt,
+    fetchAllRows
 } = require('../services/debtService');
 
 // ============================================================
@@ -28,18 +29,18 @@ router.get('/', authAdminCustomer, async (req, res) => {
             entityId: entityId || null
         });
 
-        let q = supabase
-            .from('debts')
-            .select('*')
-            .eq('admincustomerid', String(userId))
-            .order('duedate', { ascending: true });
+        const data = await fetchAllRows(() => {
+            let q = supabase
+                .from('debts')
+                .select('*')
+                .eq('admincustomerid', String(userId))
+                .order('duedate', { ascending: true });
 
-        if (entityType) q = q.eq('entitytype', String(entityType));
-        if (entityId) q = q.eq('entityid', String(entityId));
-        if (status && status !== 'all') q = q.eq('status', String(status));
-
-        const { data, error } = await q;
-        if (error) throw error;
+            if (entityType) q = q.eq('entitytype', String(entityType));
+            if (entityId) q = q.eq('entityid', String(entityId));
+            if (status && status !== 'all') q = q.eq('status', String(status));
+            return q;
+        });
 
         const list = (data || []).map(outDebt);
         res.json({ success: true, count: list.length, data: list });
