@@ -20,8 +20,7 @@ const {
     processDueDebts,
     getDebtsSummaryMap,
     buildPaymentScheduleFields,
-    normalizePaymentType,
-    fetchAllRows
+    normalizePaymentType
 } = require('../services/debtService');
 
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
@@ -147,15 +146,16 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const { search, status, includeLessons } = req.query;
         const userId = req.userId;
 
-        await processDueDebts({ adminId: userId, entityType: 'teacher' });
+        const syncRes = await processDueDebts({ adminId: userId, entityType: 'teacher' });
 
-        const [list, debtSummary, allStudents, allGroups, allPays] = await Promise.all([
-            fetchAllRows(() => supabase.from('teachers').select('*').order('id', { ascending: true })),
+        const [{ data: list, error }, debtSummary, studentsRes, groupsRes, paysRes] = await Promise.all([
+            supabase.from('teachers').select('*').limit(500),
             getDebtsSummaryMap(userId, 'teacher'),
-            fetchAllRows(() => supabase.from('students').select('*').order('id', { ascending: true })),
-            fetchAllRows(() => supabase.from('groups').select('*').order('id', { ascending: true })),
-            fetchAllRows(() => supabase.from('payments').select('*').order('id', { ascending: true }))
+            supabase.from('students').select('*').limit(1000),
+            supabase.from('groups').select('*').limit(1000),
+            supabase.from('payments').select('*').limit(1000)
         ]);
+        if (error) throw error;
 
         let teachers = (list || []).filter(t => String(adminVal(t)) === String(userId));
         if (status && status !== 'all') teachers = teachers.filter(t => (t.status || '') === status);
@@ -169,6 +169,10 @@ router.get('/', authAdminCustomer, async (req, res) => {
                 (t.email || '').toLowerCase().includes(q)
             );
         }
+
+        const allStudents = studentsRes.data || [];
+        const allGroups = groupsRes.data || [];
+        const allPays = paysRes.data || [];
 
         const mapped = teachers.map(t => {
             const tid = String(rowId(t));
@@ -207,11 +211,20 @@ router.get('/', authAdminCustomer, async (req, res) => {
             count: mapped.length,
             totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
             totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
             data: mapped
         });
     } catch (error) {
         console.error('❌ Teachers:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message, data: [] });
+        res.status(500).json({
+            success: false,
+            message: 'Server xatosi!',
+            error: error.message,
+            serverNow: new Date().toISOString(),
+            debtSyncError: error.message || null,
+            data: []
+        });
     }
 });
 
@@ -260,7 +273,7 @@ router.delete('/:id/avatar', authAdminCustomer, async (req, res) => {
             if (key) await deleteFromR2(key);
         }
         await saveTeacher(id, { avatar: null });
-        res.json({ success: true, message: 'Rasm o\'chirildi!' });
+        res.json({ success: true, message: "Rasm o'chirildi!" });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -303,22 +316,23 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         const userId = req.userId;
         if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
 
-        await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: id });
+        const syncRes = await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: id });
 
         const teacher = await getTeacher(id, userId);
         if (!teacher) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const [allStudents, allTeacherPayments, allGroups, debtSummary] = await Promise.all([
-            fetchAllRows(() => supabase.from('students').select('*').eq('teacherid', String(id)).order('id', { ascending: true })),
-            fetchAllRows(() => supabase.from('payments').select('*').eq('teacherid', String(id)).order('id', { ascending: true })),
-            fetchAllRows(() => supabase.from('groups').select('*').eq('teacherid', String(id)).order('id', { ascending: true })),
+        const [studentsRes, paymentsRes, groupsRes, debtSummary] = await Promise.all([
+            supabase.from('students').select('*').limit(1000),
+            supabase.from('payments').select('*').limit(1000),
+            supabase.from('groups').select('*').limit(1000),
             getDebtsSummaryMap(userId, 'teacher')
         ]);
 
-        const students = (allStudents || []).filter(s => String(teacherIdOf(s)) === String(id));
-        const salaryPayments = (allTeacherPayments || []).filter(p => pick(p, 'paymenttype', 'paymentType') === 'teacher_salary');
+        const students = (studentsRes.data || []).filter(s => String(teacherIdOf(s)) === String(id));
+        const allTeacherPayments = (paymentsRes.data || []).filter(p => String(teacherIdOf(p)) === String(id));
+        const salaryPayments = allTeacherPayments.filter(p => pick(p, 'paymenttype', 'paymentType') === 'teacher_salary');
         const paidSalaryPayments = salaryPayments.filter(p => (p.status || '') === 'paid');
-        const groups = (allGroups || []).filter(g => String(teacherIdOf(g)) === String(id) && (g.status || '') === 'active');
+        const groups = (groupsRes.data || []).filter(g => String(teacherIdOf(g)) === String(id) && (g.status || '') === 'active');
 
         students.forEach(s => delete s.password);
 
@@ -335,20 +349,23 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
             groups: groups || [],
             groupCount: groups.length,
             lessons: Array.isArray(teacher.lessons) ? teacher.lessons : [],
-            salaryPayments: salaryPayments
-                .sort((a, b) => new Date(pick(b, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0) - new Date(pick(a, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0))
-                .map(p => ({
-                    ...p,
-                    id: String(rowId(p)),
-                    _id: String(rowId(p)),
-                    paymentMethod: pick(p, 'paymentmethod', 'paymentMethod') || 'cash',
-                    paidAt: pick(p, 'paidat', 'paidAt') || pick(p, 'createdat', 'createdAt'),
-                    paymentType: pick(p, 'paymenttype', 'paymentType')
-                })),
+            salaryPayments: salaryPayments.map(p => ({
+                ...p,
+                id: String(rowId(p)),
+                _id: String(rowId(p)),
+                paymentMethod: pick(p, 'paymentmethod', 'paymentMethod') || 'cash',
+                paidAt: pick(p, 'paidat', 'paidAt') || pick(p, 'createdat', 'createdAt'),
+                paymentType: pick(p, 'paymenttype', 'paymentType')
+            })),
             debts: debtInfo.debts
         };
 
-        res.json({ success: true, data: toClient(enriched, debtInfo) });
+        res.json({
+            success: true,
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: toClient(enriched, debtInfo)
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -370,9 +387,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'F.I.SH, Email, Parol majburiy!' });
         }
 
-        const allTeachers = await fetchAllRows(() =>
-            supabase.from('teachers').select('id, email, admincustomerid').order('id', { ascending: true })
-        );
+        const { data: allTeachers } = await supabase.from('teachers').select('*').limit(500);
         const existing = (allTeachers || []).find(t => String(adminVal(t)) === String(userId) && (t.email || '').toLowerCase() === email.toLowerCase().trim());
         if (existing) return res.status(400).json({ success: false, message: 'Bu email sizda mavjud!' });
 
@@ -416,12 +431,24 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         await safeWriteTeacher('insert', teacher);
 
+        let syncRes = null;
         if (nextStatus === 'active' && teacher.nextpaymentdate) {
-            await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: newId });
+            syncRes = await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: newId });
         }
 
-        const fresh = await getTeacher(newId, userId);
-        res.status(201).json({ success: true, message: 'Yaratildi!', data: toClient(fresh || teacher) });
+        const [fresh, debtSummary] = await Promise.all([
+            getTeacher(newId, userId),
+            getDebtsSummaryMap(userId, 'teacher')
+        ]);
+        const debtInfo = debtSummary.byEntity[`teacher:${String(newId)}`] || { unpaidCount: 0, unpaidAmount: 0 };
+
+        res.status(201).json({
+            success: true,
+            message: 'Yaratildi!',
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: toClient(fresh || teacher, debtInfo)
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -445,9 +472,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         if (!teacher) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
         if (email && email.toLowerCase().trim() !== teacher.email) {
-            const allTeachers = await fetchAllRows(() =>
-                supabase.from('teachers').select('id, email, admincustomerid').order('id', { ascending: true })
-            );
+            const { data: allTeachers } = await supabase.from('teachers').select('*').limit(500);
             const existing = (allTeachers || []).find(t => String(adminVal(t)) === String(userId) && String(rowId(t)) !== String(id) && (t.email || '').toLowerCase() === email.toLowerCase().trim());
             if (existing) return res.status(400).json({ success: false, message: 'Email band!' });
         }
@@ -493,12 +518,24 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
 
         await saveTeacher(id, updateData);
 
-        if (nextStatus === 'active' && updateData.nextpaymentdate) {
-            await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: id });
+        let syncRes = null;
+        if (nextStatus === 'active' && (updateData.nextpaymentdate || teacher.nextpaymentdate)) {
+            syncRes = await processDueDebts({ adminId: userId, entityType: 'teacher', entityId: id });
         }
 
-        const { data: updated } = await supabase.from('teachers').select('*').eq('id', id).maybeSingle();
-        res.json({ success: true, message: 'Yangilandi!', data: toClient(updated) });
+        const [{ data: updated }, debtSummary] = await Promise.all([
+            supabase.from('teachers').select('*').eq('id', id).maybeSingle(),
+            getDebtsSummaryMap(userId, 'teacher')
+        ]);
+        const debtInfo = debtSummary.byEntity[`teacher:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0 };
+
+        res.json({
+            success: true,
+            message: 'Yangilandi!',
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: toClient(updated || teacher, debtInfo)
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -521,9 +558,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
             if (key) await deleteFromR2(key);
         }
 
-        const allStudents = await fetchAllRows(() =>
-            supabase.from('students').select('*').eq('teacherid', String(id)).order('id', { ascending: true })
-        );
+        const { data: allStudents } = await supabase.from('students').select('*').limit(1000);
         const students = (allStudents || []).filter(s => String(teacherIdOf(s)) === String(id));
         const studentIds = students.map(s => String(rowId(s)));
 
@@ -546,9 +581,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
         await supabase.from('attendances').delete().eq('teacherid', id);
         await supabase.from('payments').delete().eq('teacherid', id);
 
-        const allGroups = await fetchAllRows(() =>
-            supabase.from('groups').select('*').eq('teacherid', String(id)).order('id', { ascending: true })
-        );
+        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
         const groups = (allGroups || []).filter(g => String(teacherIdOf(g)) === String(id));
         for (let g of groups) {
             await supabase.from('groups').update({ teacherid: null, teachername: '', updatedat: new Date().toISOString() }).eq('id', String(rowId(g)));
@@ -556,7 +589,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
 
         await supabase.from('teachers').delete().eq('id', id);
 
-        res.json({ success: true, message: 'O\'chirildi!' });
+        res.json({ success: true, message: "O'chirildi!" });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
@@ -577,7 +610,7 @@ router.post('/:id/telegram', authAdminCustomer, async (req, res) => {
         if (botPassword.length < 6) return res.status(400).json({ success: false, message: 'Parol kamida 6 ta belgi!' });
 
         const teacher = await getTeacher(id, userId);
-        if (!teacher) return res.status(404).json({ success: false, message: 'O\'qituvchi topilmadi!' });
+        if (!teacher) return res.status(404).json({ success: false, message: "O'qituvchi topilmadi!" });
 
         const adminCheck = await telegramBot.checkBotIsAdmin(botToken, channelId);
         if (!adminCheck.success) {
@@ -613,7 +646,7 @@ router.post('/:id/telegram', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
-            message: '✅ O\'qituvchi bot sozlamalari saqlandi!',
+            message: "✅ O'qituvchi bot sozlamalari saqlandi!",
             telegram: {
                 botUsername: adminCheck.botUsername,
                 botName: adminCheck.botName,
