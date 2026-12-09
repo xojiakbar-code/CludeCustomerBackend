@@ -17,11 +17,8 @@ const {
     processDueDebts,
     getDebtsSummaryMap,
     buildPaymentScheduleFields,
-    normalizePaymentType,
-    fetchAllRows
+    normalizePaymentType
 } = require('../services/debtService');
-
-const ALLOWED_STATUSES = new Set(['active', 'inactive', 'frozen', 'blocked']);
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -79,7 +76,7 @@ async function safeWriteStudent(mode, payload, id = null) {
         }
         throw new Error((mode === 'insert' ? 'Insert' : 'Update') + ' xatosi: ' + msg);
     }
-    throw new Error('Students jadvaliga yozib bo\'lmadi!');
+    throw new Error("Students jadvaliga yozib bo'lmadi!");
 }
 
 function outStudent(s, debtInfo = null) {
@@ -180,14 +177,15 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const { search, teacherId, status, group } = req.query;
         const userId = req.userId;
 
-        await processDueDebts({ adminId: userId, entityType: 'student' });
+        const syncRes = await processDueDebts({ adminId: userId, entityType: 'student' });
 
-        const [all, debtSummary, teacherRows, payRows] = await Promise.all([
-            fetchAllRows(() => supabase.from('students').select('*').order('id', { ascending: true })),
+        const [{ data: all, error: sErr }, debtSummary, teachersRes, paysRes] = await Promise.all([
+            supabase.from('students').select('*').limit(1000),
             getDebtsSummaryMap(userId, 'student'),
-            fetchAllRows(() => supabase.from('teachers').select('*').order('id', { ascending: true })),
-            fetchAllRows(() => supabase.from('payments').select('*').order('id', { ascending: true }))
+            supabase.from('teachers').select('*').limit(1000),
+            supabase.from('payments').select('*').limit(1000)
         ]);
+        if (sErr) throw new Error("Students o'qish xatosi: " + sErr.message);
 
         let students = (all || [])
             .filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId))
@@ -218,12 +216,12 @@ router.get('/', authAdminCustomer, async (req, res) => {
         }
 
         const teacherMap = {};
-        (teacherRows || [])
+        (teachersRes.data || [])
             .filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId))
             .forEach(t => { teacherMap[String(rowId(t))] = t; });
 
         const paidMap = {};
-        (payRows || [])
+        (paysRes.data || [])
             .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId) && p.status === 'paid')
             .forEach(p => {
                 const k = String(pick(p, 'studentid', 'studentId'));
@@ -236,7 +234,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
             const monthly = parseMoney(pick(s, 'monthlypayment', 'monthlyPayment'));
             return {
                 ...s,
-                teacherName: pick(t, 'fullname', 'fullName') || 'Noma\'lum',
+                teacherName: pick(t, 'fullname', 'fullName') || "Noma'lum",
                 teacherSubject: t.subject || '',
                 totalPaid,
                 remaining: Math.max(0, monthly - totalPaid),
@@ -250,11 +248,19 @@ router.get('/', authAdminCustomer, async (req, res) => {
             count: students.length,
             totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
             totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
             data: students
         });
     } catch (error) {
         console.error('❌ Students GET:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+        res.status(500).json({
+            success: false,
+            message: 'Server xatosi: ' + error.message,
+            error: error.message,
+            serverNow: new Date().toISOString(),
+            debtSyncError: error.message || null
+        });
     }
 });
 
@@ -279,7 +285,7 @@ router.post('/:id/avatar', authAdminCustomer, uploadLimiter, upload.single('avat
         if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
         if (!(await canAccessStudent(student, userId))) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
 
         if (student.avatar) {
@@ -309,7 +315,7 @@ router.delete('/:id/avatar', authAdminCustomer, async (req, res) => {
         if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
         if (!(await canAccessStudent(student, userId))) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
 
         if (student.avatar) {
@@ -318,7 +324,7 @@ router.delete('/:id/avatar', authAdminCustomer, async (req, res) => {
         }
 
         await safeWriteStudent('update', { avatar: null, updatedat: new Date().toISOString() }, id);
-        res.json({ success: true, message: 'O\'chirildi!' });
+        res.json({ success: true, message: "O'chirildi!" });
     } catch (error) {
         console.error('❌ Avatar delete:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
@@ -349,7 +355,7 @@ router.put('/:id/location', authAdminCustomer, async (req, res) => {
         if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
         if (!(await canAccessStudent(student, userId))) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
 
         const loc = { latitude: lat, longitude: lng, radius: rad, updatedAt: new Date().toISOString() };
@@ -370,23 +376,23 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         const userId = req.userId;
         if (!id) return res.status(400).json({ success: false, message: 'ID xato!' });
 
-        await processDueDebts({ adminId: userId, entityType: 'student', entityId: id });
+        const syncRes = await processDueDebts({ adminId: userId, entityType: 'student', entityId: id });
 
         const student = await getStudent(id);
         if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
         if (!(await canAccessStudent(student, userId))) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
 
-        const [teacher, payRows, groupRows, debtSummary] = await Promise.all([
+        const [teacher, paysRes, groupsRes, debtSummary] = await Promise.all([
             getTeacherOfStudent(student, userId),
-            fetchAllRows(() => supabase.from('payments').select('*').eq('studentid', String(id)).order('id', { ascending: true })),
-            fetchAllRows(() => supabase.from('groups').select('*').order('id', { ascending: true })),
+            supabase.from('payments').select('*').limit(1000),
+            supabase.from('groups').select('*').limit(1000),
             getDebtsSummaryMap(userId, 'student')
         ]);
 
-        const studentPayments = (payRows || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id));
+        const studentPayments = (paysRes.data || []).filter(p => String(pick(p, 'studentid', 'studentId')) === String(id));
         const paidPayments = studentPayments.filter(p => p.status === 'paid');
 
         const debtInfo = debtSummary.byEntity[`student:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0, debts: [] };
@@ -396,9 +402,9 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         student.remaining = Math.max(0, monthlyPayment - student.totalPaid);
         student.dailyPayment = Math.round(monthlyPayment / 30);
         student.yearlyPayment = monthlyPayment * 12;
-        student.teacherName = teacher ? (pick(teacher, 'fullname', 'fullName') || 'Noma\'lum') : 'Noma\'lum';
+        student.teacherName = teacher ? (pick(teacher, 'fullname', 'fullName') || "Noma'lum") : "Noma'lum";
 
-        student.groups = (groupRows || []).filter(g =>
+        student.groups = (groupsRes.data || []).filter(g =>
             g.status === 'active' &&
             (Array.isArray(g.students) ? g.students.map(String) : []).includes(String(id))
         );
@@ -417,7 +423,12 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
                 paymentType: pick(p, 'paymenttype', 'paymentType') || 'student_fee'
             }));
 
-        res.json({ success: true, data: student });
+        res.json({
+            success: true,
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: student
+        });
     } catch (error) {
         console.error('❌ Student GET/:id:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
@@ -454,15 +465,13 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const { data: teacherRaw, error: tErr } = await supabase.from('teachers').select('*').eq('id', String(teacherId)).maybeSingle();
         if (tErr) throw new Error('Teacher tekshirish xatosi: ' + tErr.message);
         if (!teacherRaw || String(pick(teacherRaw, 'admincustomerid', 'adminCustomerId')) !== String(userId)) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
         const teacher = teacherRaw;
 
         const cleanEmail = emailRaw ? String(emailRaw).toLowerCase().trim() : '';
         if (cleanEmail !== '') {
-            const allS = await fetchAllRows(() =>
-                supabase.from('students').select('id, email, admincustomerid').order('id', { ascending: true })
-            );
+            const { data: allS } = await supabase.from('students').select('*').limit(1000);
             const existing = (allS || []).find(s =>
                 (s.email || '').toLowerCase().trim() === cleanEmail &&
                 String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId)
@@ -474,7 +483,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const newId = crypto.randomUUID();
         const nowIso = new Date().toISOString();
         const finalMonthly = parseMoney(paymentAmountRaw !== undefined ? paymentAmountRaw : monthlyRaw);
-        const nextStatus = ALLOWED_STATUSES.has(String(body.status || '')) ? String(body.status) : 'active';
+        const nextStatus = 'active';
 
         const scheduleFields = buildPaymentScheduleFields({
             paymentType,
@@ -523,12 +532,24 @@ router.post('/', authAdminCustomer, async (req, res) => {
         if (!tStudents.map(String).includes(newId)) tStudents.push(newId);
         await supabase.from('teachers').update({ students: tStudents }).eq('id', String(teacherId));
 
-        if (nextStatus === 'active' && student.nextpaymentdate) {
-            await processDueDebts({ adminId: userId, entityType: 'student', entityId: newId });
+        let syncRes = null;
+        if (student.nextpaymentdate) {
+            syncRes = await processDueDebts({ adminId: userId, entityType: 'student', entityId: newId });
         }
 
-        const fresh = await getStudent(newId);
-        res.status(201).json({ success: true, message: 'Yaratildi!', data: fresh || outStudent(student) });
+        const [freshRaw, debtSummary] = await Promise.all([
+            getStudentRaw(newId),
+            getDebtsSummaryMap(userId, 'student')
+        ]);
+        const debtInfo = debtSummary.byEntity[`student:${String(newId)}`] || { unpaidCount: 0, unpaidAmount: 0 };
+
+        res.status(201).json({
+            success: true,
+            message: 'Yaratildi!',
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: outStudent(freshRaw || student, debtInfo)
+        });
     } catch (error) {
         console.error('❌ Student create:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
@@ -550,7 +571,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         const student = outStudent(rawStudent);
 
         if (!(await canAccessStudent(student, userId))) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
 
         const fullName = pick(body, 'fullName', 'fullname');
@@ -574,9 +595,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         if (emailRaw !== undefined && emailRaw !== null) {
             const cleanedEmail = String(emailRaw).toLowerCase().trim();
             if (cleanedEmail !== '' && cleanedEmail !== (student.email || '').toLowerCase().trim()) {
-                const allS = await fetchAllRows(() =>
-                    supabase.from('students').select('id, email, admincustomerid').order('id', { ascending: true })
-                );
+                const { data: allS } = await supabase.from('students').select('*').limit(1000);
                 const existing = (allS || []).find(s =>
                     (s.email || '').toLowerCase().trim() === cleanedEmail &&
                     String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId) &&
@@ -594,7 +613,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         if (newTeacherId && String(newTeacherId) !== resolvedTeacherId) {
             const { data: tRow } = await supabase.from('teachers').select('*').eq('id', String(newTeacherId)).maybeSingle();
             if (!tRow || String(pick(tRow, 'admincustomerid', 'adminCustomerId')) !== String(userId)) {
-                return res.status(403).json({ success: false, message: 'Tanlangan o\'qituvchiga ruxsat yo\'q!' });
+                return res.status(403).json({ success: false, message: "Tanlangan o'qituvchiga ruxsat yo'q!" });
             }
             newTeacherRow = tRow;
             resolvedTeacherId = String(newTeacherId);
@@ -660,12 +679,24 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
             await supabase.from('teachers').update({ students: nextStudents }).eq('id', String(resolvedTeacherId));
         }
 
-        if (nextStatus === 'active' && updateData.nextpaymentdate) {
-            await processDueDebts({ adminId: userId, entityType: 'student', entityId: id });
+        let syncRes = null;
+        if (nextStatus === 'active' && (updateData.nextpaymentdate || rawStudent.nextpaymentdate)) {
+            syncRes = await processDueDebts({ adminId: userId, entityType: 'student', entityId: id });
         }
 
-        const updated = await getStudent(id);
-        res.json({ success: true, message: 'Yangilandi!', data: updated });
+        const [freshRaw, debtSummary] = await Promise.all([
+            getStudentRaw(id),
+            getDebtsSummaryMap(userId, 'student')
+        ]);
+        const debtInfo = debtSummary.byEntity[`student:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0 };
+
+        res.json({
+            success: true,
+            message: 'Yangilandi!',
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: outStudent(freshRaw || rawStudent, debtInfo)
+        });
     } catch (error) {
         console.error('❌ Student update:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
@@ -685,7 +716,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
         if (!student) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
         if (!(await canAccessStudent(student, userId))) {
-            return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
         }
 
         const teacher = await getTeacherOfStudent(student, userId);
@@ -706,7 +737,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
             await supabase.from('teachers').update({ students: tStudents }).eq('id', String(pick(student, 'teacherid', 'teacherId')));
         }
 
-        const allGroups = await fetchAllRows(() => supabase.from('groups').select('*').order('id', { ascending: true }));
+        const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
         for (const g of (allGroups || [])) {
             const arr = Array.isArray(g.students) ? g.students : [];
             if (arr.map(String).includes(String(id))) {
@@ -714,7 +745,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
             }
         }
 
-        res.json({ success: true, message: 'O\'chirildi!' });
+        res.json({ success: true, message: "O'chirildi!" });
     } catch (error) {
         console.error('❌ Student delete:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
