@@ -21,8 +21,7 @@ const {
     getDebtsSummaryMap,
     applyPaymentToOldestDebts,
     buildPaymentScheduleFields,
-    normalizePaymentType,
-    fetchAllRows
+    normalizePaymentType
 } = require('../services/debtService');
 
 let paymentScheduler = {};
@@ -231,14 +230,13 @@ async function safeUpdateStaffPayment(paymentId, staffId, payload) {
 }
 
 async function recalculateStaffTotals(staffId) {
-    const paidRows = await fetchAllRows(() =>
-        supabase
-            .from('staffpayments')
-            .select('amount, paidat, createdat, status')
-            .eq('staffid', String(staffId))
-            .eq('status', 'paid')
-    );
+    const { data: allPaid } = await supabase
+        .from('staffpayments')
+        .select('amount, paidat, createdat, status')
+        .eq('staffid', String(staffId))
+        .eq('status', 'paid');
 
+    const paidRows = allPaid || [];
     const totalPaid = sumMoney(paidRows.map(p => p.amount));
 
     let latestPaidAt = null;
@@ -270,7 +268,7 @@ function toClientStaffPayment(row, staff) {
     const scheduledAt = scheduledFromCol || scheduledFromNote || null;
 
     const storedExpected = pick(row, 'expectedamount', 'expectedAmount');
-    const profileSalary = Number(pick(staff, 'paymentamount', 'paymentAmount') || staff?.salary || 0);
+    const profileSalary = Number(staff?.salary || 0);
     const baseExpected = (storedExpected !== undefined && storedExpected !== null && Number(storedExpected) > 0)
         ? Number(storedExpected)
         : profileSalary;
@@ -368,12 +366,13 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const userId = req.userId;
         const { search, position, status } = req.query;
 
-        await processDueDebts({ adminId: userId, entityType: 'staff' });
+        const syncRes = await processDueDebts({ adminId: userId, entityType: 'staff' });
 
-        const [data, debtSummary] = await Promise.all([
-            fetchAllRows(() => supabase.from('staff').select('*').order('id', { ascending: true })),
+        const [{ data, error }, debtSummary] = await Promise.all([
+            supabase.from('staff').select('*').limit(500),
             getDebtsSummaryMap(userId, 'staff')
         ]);
+        if (error) throw error;
 
         let staff = (data || []).filter(s => String(adminVal(s)) === String(userId));
         if (position && position !== 'all') staff = staff.filter(s => (s.position || '') === position);
@@ -401,11 +400,21 @@ router.get('/', authAdminCustomer, async (req, res) => {
             count: staff.length,
             totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
             totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
             data: staff
         });
     } catch (error) {
         console.error('❌ Staff:', error);
-        res.json({ success: true, count: 0, totalUnpaidDebtCount: 0, totalUnpaidDebtAmount: 0, data: [] });
+        res.json({
+            success: true,
+            count: 0,
+            totalUnpaidDebtCount: 0,
+            totalUnpaidDebtAmount: 0,
+            serverNow: new Date().toISOString(),
+            debtSyncError: error.message || null,
+            data: []
+        });
     }
 });
 
@@ -507,9 +516,7 @@ router.get('/:id/attendance', authAdminCustomer, async (req, res) => {
         const staff = await getStaff(id, userId);
         if (!staff) return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
 
-        const all = await fetchAllRows(() =>
-            supabase.from('attendances').select('*').eq('type', 'staff').order('id', { ascending: true })
-        );
+        const { data: all } = await supabase.from('attendances').select('*').limit(500);
         let list = (all || []).filter(a => {
             const sid = pick(a, 'staffid', 'staffId', 'staff_id');
             if (String(sid) !== String(id)) return false;
@@ -559,9 +566,7 @@ router.get('/:id/payments', authAdminCustomer, async (req, res) => {
         const staff = await getStaff(id, userId);
         if (!staff) return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
 
-        const all = await fetchAllRows(() =>
-            supabase.from('staffpayments').select('*').eq('staffid', String(id)).order('id', { ascending: true })
-        );
+        const { data: all } = await supabase.from('staffpayments').select('*').limit(500);
         const payments = (all || [])
             .filter(p => String(pick(p, 'staffid', 'staffId', 'staff_id')) === String(id))
             .map(p => toClientStaffPayment(p, staff));
@@ -609,8 +614,7 @@ router.post('/:id/payments', authAdminCustomer, async (req, res) => {
         let paymentDate = paidAt ? new Date(paidAt) : (scheduledIso ? new Date(scheduledIso) : new Date());
         if (isNaN(paymentDate.getTime())) paymentDate = new Date();
 
-        const expectedBase = Number(pick(staff, 'paymentamount', 'paymentAmount')) || Number(staff.salary || 0);
-        const evalRes = evaluateStaffAmount(parsedAmount, expectedBase);
+        const evalRes = evaluateStaffAmount(parsedAmount, staff.salary);
         const cleanNote = stripScheduleTag(note || '');
 
         const payment = {
@@ -701,8 +705,7 @@ router.put('/:id/payments/:paymentId', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Summa 0 dan katta bolishi kerak!' });
         }
 
-        const expectedBase = Number(pick(staff, 'paymentamount', 'paymentAmount')) || Number(staff.salary || 0);
-        const evalRes = evaluateStaffAmount(nextAmount, expectedBase);
+        const evalRes = evaluateStaffAmount(nextAmount, staff.salary);
         const existingScheduled = pick(existing, 'scheduledat', 'scheduledAt') || extractScheduleTag(existing.note);
 
         let nextScheduledIso = null;
@@ -820,13 +823,13 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         if (typeof paymentScheduler.processDueScheduledPayments === 'function') {
             await paymentScheduler.processDueScheduledPayments(userId);
         }
-        await processDueDebts({ adminId: userId, entityType: 'staff', entityId: id });
+        const syncRes = await processDueDebts({ adminId: userId, entityType: 'staff', entityId: id });
 
         const staff = await getStaff(id, userId);
         if (!staff) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const [allPay, debtSummary] = await Promise.all([
-            fetchAllRows(() => supabase.from('staffpayments').select('*').eq('staffid', String(id)).order('id', { ascending: true })),
+        const [{ data: allPay }, debtSummary] = await Promise.all([
+            supabase.from('staffpayments').select('*').limit(500),
             getDebtsSummaryMap(userId, 'staff')
         ]);
 
@@ -840,6 +843,8 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
             data: {
                 ...toClient(staff, info),
                 paymentHistory: payments,
@@ -942,18 +947,25 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         await safeWriteStaff('insert', staff);
 
+        let syncRes = null;
         if (nextStatus === 'active' && staff.nextpaymentdate) {
-            await processDueDebts({ adminId: userId, entityType: 'staff', entityId: staff.id });
+            syncRes = await processDueDebts({ adminId: userId, entityType: 'staff', entityId: staff.id });
         }
 
-        const fresh = await getStaff(staff.id, userId);
+        const [fresh, debtSummary] = await Promise.all([
+            getStaff(staff.id, userId),
+            getDebtsSummaryMap(userId, 'staff')
+        ]);
+        const info = debtSummary.byEntity[`staff:${String(staff.id)}`] || { unpaidCount: 0, unpaidAmount: 0 };
 
         res.status(201).json({
             success: true,
             message: telegramData
                 ? '✅ Xodim va bot sozlamalari yaratildi!'
                 : '✅ Xodim yaratildi!',
-            data: toClient(fresh || staff)
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: toClient(fresh || staff, info)
         });
     } catch (error) {
         console.error('❌ Staff create xatosi:', error);
@@ -1052,12 +1064,24 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
 
         await safeWriteStaff('update', updateData, id);
 
-        if (nextStatus === 'active' && updateData.nextpaymentdate) {
-            await processDueDebts({ adminId: userId, entityType: 'staff', entityId: id });
+        let syncRes = null;
+        if (nextStatus === 'active' && (updateData.nextpaymentdate || existing.nextpaymentdate)) {
+            syncRes = await processDueDebts({ adminId: userId, entityType: 'staff', entityId: id });
         }
 
-        const updated = await getStaff(id, userId);
-        res.json({ success: true, message: 'Yangilandi!', data: toClient(updated) });
+        const [updated, debtSummary] = await Promise.all([
+            getStaff(id, userId),
+            getDebtsSummaryMap(userId, 'staff')
+        ]);
+        const info = debtSummary.byEntity[`staff:${String(id)}`] || { unpaidCount: 0, unpaidAmount: 0 };
+
+        res.json({
+            success: true,
+            message: 'Yangilandi!',
+            serverNow: syncRes?.serverNow || new Date().toISOString(),
+            debtSyncError: syncRes?.syncError || null,
+            data: toClient(updated || existing, info)
+        });
     } catch (error) {
         console.error('❌ Staff update xatosi:', error);
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
