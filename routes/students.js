@@ -16,6 +16,7 @@ const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const {
     processDueDebts,
     getDebtsSummaryMap,
+    applyPaymentToOldestDebts,
     buildPaymentScheduleFields,
     normalizePaymentType
 } = require('../services/debtService');
@@ -79,8 +80,47 @@ async function safeWriteStudent(mode, payload, id = null) {
     throw new Error("Students jadvaliga yozib bo'lmadi!");
 }
 
+// ============================================================
+// ⭐ Taymer tugagan, lekin qarz yozuvi hali yaratilmagan holat
+// ============================================================
+function studentPrice(s) {
+    return parseMoney(pick(s, 'paymentamount', 'paymentAmount'))
+        || parseMoney(pick(s, 'monthlypayment', 'monthlyPayment', 'monthly_payment'));
+}
+
+function isOverdueWithoutDebt(s, debtInfo) {
+    const due = Date.parse(pick(s, 'nextpaymentdate', 'nextPaymentDate') || '');
+    return (s.status || 'active') === 'active'
+        && studentPrice(s) > 0
+        && due <= Date.now()
+        && !(debtInfo && debtInfo.unpaidCount > 0);
+}
+
+function withOverdueDebt(s, debtInfo) {
+    if (!isOverdueWithoutDebt(s, debtInfo)) return debtInfo;
+    return { ...debtInfo, unpaidCount: 1, unpaidAmount: studentPrice(s), overdueWithoutDebt: true };
+}
+
+function addPeriod(iso, type) {
+    const d = new Date(iso);
+    if (type === 'daily') {
+        d.setUTCDate(d.getUTCDate() + 1);
+        return d;
+    }
+    // Toshkent vaqti bo'yicha +1 oy (31-sana qisqa oyga to'g'rilanadi)
+    const offset = 5 * 60 * 60 * 1000;
+    const t = new Date(d.getTime() + offset);
+    const day = t.getUTCDate();
+    t.setUTCDate(1);
+    t.setUTCMonth(t.getUTCMonth() + 1);
+    const lastDay = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+    t.setUTCDate(Math.min(day, lastDay));
+    return new Date(t.getTime() - offset);
+}
+
 function outStudent(s, debtInfo = null) {
     if (!s) return null;
+    if (debtInfo) debtInfo = withOverdueDebt(s, debtInfo);
     const c = { ...s };
     delete c.password;
 
@@ -187,11 +227,17 @@ router.get('/', authAdminCustomer, async (req, res) => {
         ]);
         if (sErr) throw new Error("Students o'qish xatosi: " + sErr.message);
 
+        let overdueCount = 0;
+        let overdueAmount = 0;
         let students = (all || [])
             .filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId))
             .map(s => {
                 const sid = String(rowId(s));
                 const info = debtSummary.byEntity[`student:${sid}`] || { unpaidCount: 0, unpaidAmount: 0 };
+                if (isOverdueWithoutDebt(s, info)) {
+                    overdueCount += 1;
+                    overdueAmount += studentPrice(s);
+                }
                 return outStudent(s, info);
             });
 
@@ -246,8 +292,8 @@ router.get('/', authAdminCustomer, async (req, res) => {
         res.json({
             success: true,
             count: students.length,
-            totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
-            totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            totalUnpaidDebtCount: (Number(debtSummary.totalUnpaidCount) || 0) + overdueCount,
+            totalUnpaidDebtAmount: (Number(debtSummary.totalUnpaidAmount) || 0) + overdueAmount,
             serverNow: syncRes?.serverNow || new Date().toISOString(),
             debtSyncError: syncRes?.syncError || null,
             data: students
@@ -409,8 +455,10 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
             (Array.isArray(g.students) ? g.students.map(String) : []).includes(String(id))
         );
 
-        student.unpaidDebtCount = debtInfo.unpaidCount || 0;
-        student.unpaidDebtAmount = debtInfo.unpaidAmount || 0;
+        const shownDebt = withOverdueDebt(student, debtInfo);
+        student.unpaidDebtCount = shownDebt.unpaidCount || 0;
+        student.unpaidDebtAmount = shownDebt.unpaidAmount || 0;
+        student.overdueWithoutDebt = Boolean(shownDebt.overdueWithoutDebt);
         student.debts = debtInfo.debts || [];
         student.paymentHistory = studentPayments
             .sort((a, b) => new Date(pick(b, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0) - new Date(pick(a, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0))
@@ -431,6 +479,103 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
         });
     } catch (error) {
         console.error('❌ Student GET/:id:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
+    }
+});
+
+// ============================================================
+// POST /api/students/:id/pay-overdue — muddati o'tgan davrni to'lash
+// (qarz yozuvi hali yaratilmagan bo'lsa ham ishlaydi)
+// ============================================================
+async function insertStudentPayment(payload) {
+    const optional = ['teacherid', 'paymentmethod', 'paymenttype', 'note', 'paidat', 'createdat', 'updatedat'];
+    const data = { ...payload };
+    for (let i = 0; i <= optional.length; i++) {
+        const res = await supabase.from('payments').insert(data);
+        if (!res.error) return;
+        const match = String(res.error.message || '').match(/Could not find the '([^']+)' column/);
+        if (match && optional.includes(match[1]) && hasProp(data, match[1])) {
+            console.warn(`⚠️ payments jadvalida '${match[1]}' ustuni topilmadi — o'tkazib yuborildi`);
+            delete data[match[1]];
+            continue;
+        }
+        throw new Error("To'lovni yozish xatosi: " + res.error.message);
+    }
+}
+
+router.post('/:id/pay-overdue', authAdminCustomer, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const userId = req.userId;
+        const body = req.body || {};
+        const amount = parseMoney(body.amount);
+        if (!amount) return res.status(400).json({ success: false, message: "Summani to'g'ri kiriting!" });
+
+        const raw = await getStudentRaw(id);
+        if (!raw) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+        if (!(await canAccessStudent(raw, userId))) {
+            return res.status(403).json({ success: false, message: "Ruxsat yo'q!" });
+        }
+
+        await processDueDebts({ adminId: userId, entityType: 'student', entityId: id });
+        const summary = await getDebtsSummaryMap(userId, 'student');
+        const hadDebt = (summary.byEntity[`student:${String(id)}`]?.unpaidCount || 0) > 0;
+        const fresh = await getStudentRaw(id);
+
+        if (!hadDebt) {
+            if (!isOverdueWithoutDebt(fresh, null)) {
+                return res.status(409).json({ success: false, message: 'Qarz topilmadi, sahifani yangilang!' });
+            }
+            // Qarz yozuvisiz qisman to'lovni hisobda saqlab bo'lmaydi
+            if (amount < studentPrice(fresh)) {
+                return res.status(400).json({ success: false, message: `Kamida ${studentPrice(fresh)} so'm to'lang!` });
+            }
+        }
+
+        const paymentId = crypto.randomUUID();
+        const nowIso = new Date().toISOString();
+        await insertStudentPayment({
+            id: paymentId,
+            admincustomerid: String(userId),
+            studentid: String(id),
+            teacherid: pick(fresh, 'teacherid', 'teacherId') || null,
+            amount,
+            status: 'paid',
+            paymentmethod: body.paymentMethod || 'cash',
+            paymenttype: 'student_fee',
+            note: body.note ? String(body.note) : '',
+            paidat: nowIso,
+            createdat: nowIso,
+            updatedat: nowIso
+        });
+
+        // To'lov yozildi: keyingi qadam xato bersa ham 500 qaytarmaymiz
+        let warning = null;
+        try {
+            if (hadDebt) {
+                await applyPaymentToOldestDebts({
+                    adminId: userId,
+                    entityType: 'student',
+                    entityId: id,
+                    amount,
+                    paymentId,
+                    paidAt: nowIso
+                });
+            } else {
+                const next = addPeriod(
+                    pick(fresh, 'nextpaymentdate', 'nextPaymentDate'),
+                    normalizePaymentType(pick(fresh, 'paymenttype', 'paymentType'))
+                );
+                await safeWriteStudent('update', { nextpaymentdate: next.toISOString(), updatedat: nowIso }, id);
+            }
+        } catch (e) {
+            console.error('❌ Student pay-overdue (hisoblash):', e);
+            warning = "To'lov saqlandi, lekin qarz hisobi yangilanmadi: " + (e.message || e);
+        }
+
+        res.status(201).json({ success: true, message: "To'lov saqlandi!", warning });
+    } catch (error) {
+        console.error('❌ Student pay-overdue:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
     }
 });
