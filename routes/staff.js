@@ -322,6 +322,60 @@ async function getStaff(id, userId) {
     return null;
 }
 
+// Faol xodimning muddati o'tgan, lekin qarz yozuvi yo'q holat
+function isOverdueWithoutDebt(row, debtInfo) {
+    const due = Date.parse(pick(row, 'nextpaymentdate', 'nextPaymentDate') || '');
+    return (row.status || 'active') === 'active' && due <= Date.now() && !(debtInfo && debtInfo.unpaidCount > 0);
+}
+
+function addPeriod(iso, type) {
+    const d = new Date(iso);
+    if (type === 'daily') {
+        d.setUTCDate(d.getUTCDate() + 1);
+        return d;
+    }
+    // Toshkent vaqti bo'yicha +1 oy (31-sana qisqa oyga to'g'rilanadi)
+    const offset = 5 * 60 * 60 * 1000;
+    const t = new Date(d.getTime() + offset);
+    const day = t.getUTCDate();
+    t.setUTCDate(1);
+    t.setUTCMonth(t.getUTCMonth() + 1);
+    const lastDay = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+    t.setUTCDate(Math.min(day, lastDay));
+    return new Date(t.getTime() - offset);
+}
+
+// To'lov: avval qarz yozuvlari yaratiladi, keyin yopiladi.
+// Sana hali ham o'tmishda qolsa, bitta davrga suriladi.
+async function settleStaffPayment({ userId, staffId, amount, paymentId, paidAt }) {
+    await processDueDebts({ adminId: userId, entityType: 'staff', entityId: staffId });
+    const before = await getDebtsSummaryMap(userId, 'staff');
+    const hadDebt = (before.byEntity[`staff:${String(staffId)}`]?.unpaidCount || 0) > 0;
+
+    await applyPaymentToOldestDebts({
+        adminId: userId,
+        entityType: 'staff',
+        entityId: staffId,
+        amount,
+        paymentId,
+        paidAt
+    });
+
+    if (hadDebt) return;
+
+    const row = await getStaff(staffId, userId);
+    if (!row || !isOverdueWithoutDebt(row, null)) return;
+
+    const price = Number(pick(row, 'paymentamount', 'paymentAmount')) || Number(row.salary || 0);
+    if (toTiyin(amount) < toTiyin(price)) return;
+
+    const next = addPeriod(
+        pick(row, 'nextpaymentdate', 'nextPaymentDate'),
+        normalizePaymentType(pick(row, 'paymenttype', 'paymentType'))
+    );
+    await safeWriteStaff('update', { nextpaymentdate: next.toISOString(), updatedat: new Date().toISOString() }, staffId);
+}
+
 function toClient(row, debtInfo = null) {
     if (!row) return row;
     const pAmount = Number(pick(row, 'paymentamount', 'paymentAmount')) || Number(row.salary || 0);
@@ -340,8 +394,8 @@ function toClient(row, debtInfo = null) {
         paymentStartDate: pick(row, 'paymentstartdate', 'paymentStartDate') || null,
         paymentAnchor: pick(row, 'paymentanchor', 'paymentAnchor') || null,
         nextPaymentDate: pick(row, 'nextpaymentdate', 'nextPaymentDate') || null,
-        unpaidDebtCount: debtInfo ? (debtInfo.unpaidCount || 0) : 0,
-        unpaidDebtAmount: debtInfo ? (debtInfo.unpaidAmount || 0) : 0,
+        unpaidDebtCount: isOverdueWithoutDebt(row, debtInfo) ? 1 : (debtInfo?.unpaidCount || 0),
+        unpaidDebtAmount: isOverdueWithoutDebt(row, debtInfo) ? pAmount : (debtInfo?.unpaidAmount || 0),
         createdAt: pick(row, 'createdat', 'createdAt') || null,
         updatedAt: pick(row, 'updatedat', 'updatedAt') || null
     };
@@ -389,17 +443,24 @@ router.get('/', authAdminCustomer, async (req, res) => {
             );
         }
 
+        let extraCount = 0;
+        let extraAmount = 0;
         staff = staff.map(s => {
             const sid = String(rowId(s));
             const info = debtSummary.byEntity[`staff:${sid}`] || { unpaidCount: 0, unpaidAmount: 0 };
-            return toClient(s, info);
+            const out = toClient(s, info);
+            if (isOverdueWithoutDebt(s, info)) {
+                extraCount += 1;
+                extraAmount += out.unpaidDebtAmount;
+            }
+            return out;
         });
 
         res.json({
             success: true,
             count: staff.length,
-            totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
-            totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            totalUnpaidDebtCount: debtSummary.totalUnpaidCount + extraCount,
+            totalUnpaidDebtAmount: sumMoney([debtSummary.totalUnpaidAmount, extraAmount]),
             serverNow: syncRes?.serverNow || new Date().toISOString(),
             debtSyncError: syncRes?.syncError || null,
             data: staff
@@ -642,10 +703,9 @@ router.post('/:id/payments', authAdminCustomer, async (req, res) => {
         if (error) throw error;
 
         if (effectiveStatus === 'paid') {
-            await applyPaymentToOldestDebts({
-                adminId: userId,
-                entityType: 'staff',
-                entityId: id,
+            await settleStaffPayment({
+                userId,
+                staffId: id,
                 amount: payment.amount,
                 paymentId: payment.id,
                 paidAt: payment.paidat
@@ -757,10 +817,9 @@ router.put('/:id/payments/:paymentId', authAdminCustomer, async (req, res) => {
         if (error) throw error;
 
         if (existing.status !== 'paid' && nextStatus === 'paid') {
-            await applyPaymentToOldestDebts({
-                adminId: userId,
-                entityType: 'staff',
-                entityId: id,
+            await settleStaffPayment({
+                userId,
+                staffId: id,
                 amount: updateData.amount,
                 paymentId: String(paymentId),
                 paidAt: updateData.paidat || nowIso
