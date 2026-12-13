@@ -99,9 +99,25 @@ async function getTeacher(id, userId) {
     return null;
 }
 
+// ⭐ Taymer tugagan, lekin qarz yozuvi hali yaratilmagan holat
+function teacherPrice(row) {
+    return Number(pick(row, 'paymentamount', 'paymentAmount')) || Number(row.salary || 0);
+}
+
+function isOverdueWithoutDebt(row, debtInfo) {
+    const due = Date.parse(pick(row, 'nextpaymentdate', 'nextPaymentDate') || '');
+    return (row.status || 'active') === 'active'
+        && teacherPrice(row) > 0
+        && due <= Date.now()
+        && !(debtInfo && debtInfo.unpaidCount > 0);
+}
+
 function toClient(row, debtInfo = null) {
     if (!row) return row;
-    const pAmount = Number(pick(row, 'paymentamount', 'paymentAmount')) || Number(row.salary || 0);
+    const pAmount = teacherPrice(row);
+    if (debtInfo && isOverdueWithoutDebt(row, debtInfo)) {
+        debtInfo = { ...debtInfo, unpaidCount: 1, unpaidAmount: pAmount };
+    }
     const out = {
         ...row,
         _id: String(rowId(row)),
@@ -173,6 +189,8 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const allStudents = studentsRes.data || [];
         const allGroups = groupsRes.data || [];
         const allPays = paysRes.data || [];
+        let overdueCount = 0;
+        let overdueAmount = 0;
 
         const mapped = teachers.map(t => {
             const tid = String(rowId(t));
@@ -203,14 +221,19 @@ router.get('/', authAdminCustomer, async (req, res) => {
                 enriched.lessons = Array.isArray(t.lessons) ? t.lessons : [];
             }
 
+            if (isOverdueWithoutDebt(enriched, debtInfo)) {
+                overdueCount += 1;
+                overdueAmount += teacherPrice(enriched);
+            }
+
             return toClient(enriched, debtInfo);
         });
 
         res.json({
             success: true,
             count: mapped.length,
-            totalUnpaidDebtCount: debtSummary.totalUnpaidCount,
-            totalUnpaidDebtAmount: debtSummary.totalUnpaidAmount,
+            totalUnpaidDebtCount: (Number(debtSummary.totalUnpaidCount) || 0) + overdueCount,
+            totalUnpaidDebtAmount: (Number(debtSummary.totalUnpaidAmount) || 0) + overdueAmount,
             serverNow: syncRes?.serverNow || new Date().toISOString(),
             debtSyncError: syncRes?.syncError || null,
             data: mapped
