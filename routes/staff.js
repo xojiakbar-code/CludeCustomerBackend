@@ -702,21 +702,29 @@ router.post('/:id/payments', authAdminCustomer, async (req, res) => {
         const { error } = await safeInsertStaffPayment(payment);
         if (error) throw error;
 
-        if (effectiveStatus === 'paid') {
-            await settleStaffPayment({
-                userId,
-                staffId: id,
-                amount: payment.amount,
-                paymentId: payment.id,
-                paidAt: payment.paidat
-            });
-        } else if (effectiveStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
-            if (typeof paymentScheduler.processDueScheduledPayments === 'function') {
-                await paymentScheduler.processDueScheduledPayments(userId);
+        // To'lov saqlandi. Keyingi qadamdagi xato uni "saqlanmadi" qilib ko'rsatmasin,
+        // aks holda qayta bosilib, to'lov ikki marta yoziladi.
+        let warning = null;
+        try {
+            if (effectiveStatus === 'paid') {
+                await settleStaffPayment({
+                    userId,
+                    staffId: id,
+                    amount: payment.amount,
+                    paymentId: payment.id,
+                    paidAt: payment.paidat
+                });
+            } else if (effectiveStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
+                if (typeof paymentScheduler.processDueScheduledPayments === 'function') {
+                    await paymentScheduler.processDueScheduledPayments(userId);
+                }
             }
-        }
 
-        await recalculateStaffTotals(id);
+            await recalculateStaffTotals(id);
+        } catch (postError) {
+            warning = postError.message || String(postError);
+            console.error("❌ To'lov saqlandi, lekin qarz/jami yangilanmadi:", postError);
+        }
 
         const { data: freshRow } = await supabase.from('staffpayments').select('*').eq('id', payment.id).maybeSingle();
         const finalData = toClientStaffPayment(freshRow || payment, staff);
@@ -724,11 +732,12 @@ router.post('/:id/payments', authAdminCustomer, async (req, res) => {
         res.status(201).json({
             success: true,
             message: effectiveStatus === 'pending' && scheduledIso ? "Rejalashtirilgan to'lov yaratildi!" : "Qo'shildi!",
-            data: finalData
+            data: finalData,
+            warning
         });
     } catch (error) {
         console.error('❌ Staff payment POST xatosi:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + (error.message || error), error: error.message });
     }
 });
 
