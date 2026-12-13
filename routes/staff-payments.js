@@ -12,9 +12,9 @@ const {
     evaluateAmountAgainstProfile,
     toSafeMoney,
     extractScheduledFromNote,
-    stripScheduledMarker
+    stripScheduledMarker,
+    fetchAllRows
 } = require('../services/paymentScheduler');
-const { fetchAllRows } = require('../services/debtService');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
