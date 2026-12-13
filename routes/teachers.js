@@ -364,7 +364,7 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
 
         const [studentsRes, paymentsRes, groupsRes, debtSummary] = await Promise.all([
             supabase.from('students').select('*').limit(1000),
-            supabase.from('payments').select('*').limit(1000),
+            supabase.from('payments').select('*').eq('teacherid', String(id)).limit(1000),
             supabase.from('groups').select('*').limit(1000),
             getDebtsSummaryMap(userId, 'teacher')
         ]);
@@ -413,11 +413,11 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
 });
 
 // ============================================================
-// POST /api/teachers/:id/pay-overdue — muddati o'tgan davr maoshini to'lash
-// (qarz yozuvi hali yaratilmagan bo'lsa ham ishlaydi)
+// POST /api/teachers/:id/payments — maosh to'lash (staff bilan bir xil)
+// To'lov tarixga yoziladi, so'ng eng eski qarz yopiladi
 // ============================================================
 async function insertSalaryPayment(payload) {
-    const optional = ['paymentmethod', 'note', 'paidat', 'createdat', 'updatedat'];
+    const optional = ['month', 'paymentmethod', 'note', 'paidat', 'createdat', 'updatedat'];
     const data = { ...payload };
     for (let i = 0; i <= optional.length; i++) {
         const res = await supabase.from('payments').insert(data);
@@ -432,7 +432,7 @@ async function insertSalaryPayment(payload) {
     }
 }
 
-router.post('/:id/pay-overdue', authAdminCustomer, async (req, res) => {
+router.post('/:id/payments', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
@@ -447,31 +447,32 @@ router.post('/:id/pay-overdue', authAdminCustomer, async (req, res) => {
         const hadDebt = (summary.byEntity[`teacher:${String(id)}`]?.unpaidCount || 0) > 0;
         const fresh = await getTeacher(id, userId);
 
-        if (!hadDebt) {
-            if (!isOverdueWithoutDebt(fresh, null)) {
-                return res.status(409).json({ success: false, message: 'Qarz topilmadi, sahifani yangilang!' });
-            }
-            // Qarz yozuvisiz qisman to'lovni hisobda saqlab bo'lmaydi
-            if (amount < teacherPrice(fresh)) {
-                return res.status(400).json({ success: false, message: `Kamida ${teacherPrice(fresh)} so'm to'lang!` });
-            }
+        const overdue = !hadDebt && isOverdueWithoutDebt(fresh, null);
+        // Qarz yozuvisiz qisman to'lovni hisobda saqlab bo'lmaydi
+        if (overdue && amount < teacherPrice(fresh)) {
+            return res.status(400).json({ success: false, message: `Kamida ${teacherPrice(fresh)} so'm to'lang!` });
         }
 
         const paymentId = crypto.randomUUID();
         const nowIso = new Date().toISOString();
-        await insertSalaryPayment({
+        const month = /^\d{4}-\d{2}$/.test(String(body.month || ''))
+            ? String(body.month)
+            : new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString().slice(0, 7);
+        const payment = {
             id: paymentId,
             admincustomerid: String(userId),
             teacherid: String(id),
             amount,
             status: 'paid',
             paymenttype: 'teacher_salary',
+            month,
             paymentmethod: body.paymentMethod || 'cash',
             note: body.note ? String(body.note) : '',
             paidat: nowIso,
             createdat: nowIso,
             updatedat: nowIso
-        });
+        };
+        await insertSalaryPayment(payment);
 
         // To'lov yozildi: keyingi qadam xato bersa ham 500 qaytarmaymiz
         let warning = null;
@@ -485,7 +486,7 @@ router.post('/:id/pay-overdue', authAdminCustomer, async (req, res) => {
                     paymentId,
                     paidAt: nowIso
                 });
-            } else {
+            } else if (overdue) {
                 const next = addPeriod(
                     pick(fresh, 'nextpaymentdate', 'nextPaymentDate'),
                     normalizePaymentType(pick(fresh, 'paymenttype', 'paymentType'))
@@ -497,9 +498,14 @@ router.post('/:id/pay-overdue', authAdminCustomer, async (req, res) => {
             warning = "To'lov saqlandi, lekin qarz hisobi yangilanmadi: " + (e.message || e);
         }
 
-        res.status(201).json({ success: true, message: "To'lov saqlandi!", warning });
+        res.status(201).json({
+            success: true,
+            message: "To'lov saqlandi!",
+            warning,
+            data: { ...payment, paymentMethod: payment.paymentmethod, paidAt: nowIso, paymentType: 'teacher_salary' }
+        });
     } catch (error) {
-        console.error('❌ Teacher pay-overdue:', error);
+        console.error('❌ Teacher payment:', error);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
     }
 });
