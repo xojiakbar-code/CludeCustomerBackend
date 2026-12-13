@@ -8,7 +8,7 @@
 
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
-const { processDueDebts, applyPaymentToOldestDebts, fetchAllRows } = require('./debtService');
+const { processDueDebts, applyPaymentToOldestDebts } = require('./debtService');
 
 const SCHEDULE_TAG_REGEX = /\s*\[__SCHEDULED__:([^\]]+)\]/g;
 
@@ -25,6 +25,26 @@ function pick(obj, ...names) {
 
 function rowId(row) {
     return pick(row, 'id', '_id');
+}
+
+// Barcha qatorlarni 1000 tadan bo'lib o'qiydi
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+    const all = [];
+    for (let from = 0; ; from += pageSize) {
+        const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+        if (error) throw error;
+        all.push(...(data || []));
+        if (!data || data.length < pageSize) return all;
+    }
+}
+
+// To'lov "paid" bo'lgach qarzni yopish. Xato qolgan to'lovlarni to'xtatmaydi.
+async function closeDebtSafely(args) {
+    try {
+        await applyPaymentToOldestDebts(args);
+    } catch (err) {
+        console.error(`❌ [PAYMENT SCHEDULER] Qarz yopilmadi (to'lov ${args.paymentId}):`, err.message);
+    }
 }
 
 function toSafeMoney(val) {
@@ -227,7 +247,12 @@ async function processDueScheduledPayments(filterUserId = null) {
     let executedCount = 0;
 
     try {
-        await processDueDebts(filterUserId ? { adminId: filterUserId } : {});
+        // Qarz hisoblashdagi xato rejalashtirilgan to'lovlarni to'xtatmasin
+        try {
+            await processDueDebts(filterUserId ? { adminId: filterUserId } : {});
+        } catch (err) {
+            console.error('❌ [PAYMENT SCHEDULER] Qarz hisoblash:', err.message);
+        }
 
         const now = new Date();
         const nowMs = now.getTime();
@@ -295,7 +320,7 @@ async function processDueScheduledPayments(filterUserId = null) {
 
             if (!claimed) continue;
 
-            await applyPaymentToOldestDebts({
+            await closeDebtSafely({
                 adminId,
                 entityType: pType === 'teacher_salary' ? 'teacher' : 'student',
                 entityId: pType === 'teacher_salary' ? tid : sid,
@@ -350,7 +375,7 @@ async function processDueScheduledPayments(filterUserId = null) {
 
             if (!claimed) continue;
 
-            await applyPaymentToOldestDebts({
+            await closeDebtSafely({
                 adminId,
                 entityType: 'staff',
                 entityId: stId,
@@ -438,5 +463,6 @@ module.exports = {
     extractScheduledFromNote,
     stripScheduledMarker,
     safeSupabaseInsert,
-    safeSupabaseUpdate
+    safeSupabaseUpdate,
+    fetchAllRows
 };
