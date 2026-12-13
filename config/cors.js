@@ -12,7 +12,6 @@ const ALLOWED_ORIGINS = [
     'https://cludecrm.pages.dev',
     'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev',
     'https://ravioli-unruly-butterfly.abasthan.app',
-    'https://cludecustomerbackend.ethiodeploy.app',
     'https://cludemaincrm.vercel.app',
 
     // Backend va admin domenlar
