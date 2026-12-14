@@ -433,7 +433,9 @@ router.get('/:id', authAdminCustomer, async (req, res) => {
 
         const [teacher, paysRes, groupsRes, debtSummary] = await Promise.all([
             getTeacherOfStudent(student, userId),
-            supabase.from('payments').select('*').limit(1000),
+            // Student profilida tarixni olish uchun faqat shu studentning payments yozuvlarini olamiz.
+            // Global limit sabab yangi yoki ko'p paymentli studentlarda tarix bo'sh ko'rinishi mumkin edi.
+            supabase.from('payments').select('*').eq('studentid', String(id)).limit(1000),
             supabase.from('groups').select('*').limit(1000),
             getDebtsSummaryMap(userId, 'student')
         ]);
