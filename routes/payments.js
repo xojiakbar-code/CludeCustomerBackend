@@ -18,7 +18,18 @@ const {
     safeSupabaseInsert,
     safeSupabaseUpdate
 } = require('../services/paymentScheduler');
-const { applyPaymentToOldestDebts, fetchAllRows } = require('../services/debtService');
+const { applyPaymentToOldestDebts } = require('../services/debtService');
+
+// Barcha qatorlarni 1000 tadan bo'lib o'qiydi
+async function fetchAllRows(buildQuery, pageSize = 1000) {
+    const rows = [];
+    for (let from = 0; ; from += pageSize) {
+        const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+        if (error) throw error;
+        rows.push(...(data || []));
+        if (!data || data.length < pageSize) return rows;
+    }
+}
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -95,7 +106,12 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const { search, status, paymentType, teacherId, studentId } = req.query;
         const userId = req.userId;
 
-        await processDueScheduledPayments(userId);
+        // Scheduler xato bersa ham ro'yxat qaytaveradi
+        try {
+            await processDueScheduledPayments(userId);
+        } catch (e) {
+            console.error('⚠️ Scheduler:', e);
+        }
 
         const [teacherRows, studentRows, paymentRows] = await Promise.all([
             fetchAllRows(() => supabase.from('teachers').select('*').order('id', { ascending: true })),
