@@ -25,7 +25,8 @@ function resolveStaffBot(admin) {
     if (!token) return null;
     return { token, channelId: pick(s, 'staffChannelId', 'staffchannelid') || '' };
 }
-const { safeLockInsert, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { findLock, insertLock, deleteLock, lockView, lockCanEdit, EDIT_WINDOW_HOURS } = require('../utils/attendanceLocks');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -45,10 +46,6 @@ async function findAdmin(id) {
         schoolName: pick(data, 'schoolname', 'schoolName') || '',
         schoolname: pick(data, 'schoolname', 'schoolName') || ''
     };
-}
-async function findLock(userId, date, lockType) {
-    const { data } = await supabase.from('attendancelocks').select('*').limit(1000);
-    return (data || []).find(l => String(pick(l, 'admincustomerid', 'adminCustomerId')) === String(userId) && l.date === date && pick(l, 'locktype', 'lockType') === lockType) || null;
 }
 
 // ============================================================
@@ -74,8 +71,9 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         if (existingLock) {
             return res.status(400).json({
                 success: false,
-                message: 'Bu kun allaqachon yuborilgan.',
-                locked: true
+                message: 'Bu kun allaqachon yuborilgan va muzlatilgan.',
+                locked: true,
+                lock: lockView(existingLock)
             });
         }
 
@@ -184,7 +182,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         // xato bo'lsa javobda lockSaved:false ko'rsatiladi (telegram ketgan)
         let lockSaved = true;
         try {
-        await safeLockInsert({
+        await insertLock({
             id: crypto.randomUUID(),
             admincustomerid: String(userId),
             date: date,
@@ -209,11 +207,12 @@ router.post('/send', authAdminCustomer, async (req, res) => {
             success: true,
             message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (staffBot ? ' (xodimlar boti orqali)' : ' (guruh boti orqali)'),
             lockSaved,
-            lock: {
+            lock: lockView({
                 date: date,
-                lockType: lockType,
-                lockedAt: new Date()
-            },
+                locktype: lockType,
+                lockedat: new Date().toISOString(),
+                sentat: new Date().toISOString()
+            }),
             stats: stats,
             channel: {
                 success: channelResult.success,
@@ -253,14 +252,13 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Lock topilmadi!' });
         }
 
-        const lockedAtVal = pick(lock, 'lockedat', 'lockedAt');
-        const lockedAt = new Date(lockedAtVal);
-        const diffHours = (new Date() - lockedAt) / (1000 * 60 * 60);
-
-        if (diffHours >= 24) {
-            return res.status(400).json({
+        if (!lockCanEdit(lock)) {
+            return res.status(403).json({
                 success: false,
-                message: '24 soat o\'tgan. Endi tahrirlash mumkin emas!'
+                message: EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, endi tahrirlash mumkin emas!',
+                locked: true,
+                editExpired: true,
+                lock: lockView(lock)
             });
         }
 
@@ -314,7 +312,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
             }
         }
 
-        await supabase.from('attendancelocks').delete().eq('id', String(rowId(lock)));
+        await deleteLock(lock);
 
         res.json({
             success: true,

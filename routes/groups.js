@@ -16,7 +16,8 @@ const telegramBot = require('../telegram-bot');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
-const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, safeLockInsert, attStatusField, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, attStatusField, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { findLock, insertLock, lockView, lockCanEdit, EDIT_WINDOW_HOURS } = require('../utils/attendanceLocks');
 
 
 // Kanal ID: -100... raqam yoki @username (t.me/username ham) — Bot API chat_id ikkalasini ham qabul qiladi
@@ -1116,6 +1117,16 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
 
+        const existingLock = await findLock(userId, date, 'students', String(id));
+        if (existingLock) {
+            return res.status(400).json({
+                success: false,
+                message: 'Bu guruh davomati allaqachon yuborilgan va muzlatilgan.',
+                locked: true,
+                lock: lockView(existingLock)
+            });
+        }
+
         const { data: admin } = await supabase
             .from('admincustomers')
             .select('*')
@@ -1211,17 +1222,27 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             }
 
             let lockSaved = true;
+            const sentAtIso = new Date().toISOString();
+            const personalMessages = [
+                ...((result.students && result.students.messages) || []),
+                ...(result.teacher && result.teacher.sent && result.teacher.messageId
+                    ? [{ telegramId: result.teacher.chatId, messageId: result.teacher.messageId, studentName: 'O\'qituvchi' }]
+                    : [])
+            ];
             try {
-                await safeLockInsert({
+                await insertLock({
                     id: crypto.randomUUID(),
                     admincustomerid: String(userId),
                     groupid: String(id),
                     date,
                     locktype: 'students',
-                    lockedat: new Date().toISOString(),
+                    lockedat: sentAtIso,
                     lockedby: String(userId),
-                    sentat: new Date().toISOString(),
-                    snapshot: { groupId: String(id), attendance }
+                    sentat: sentAtIso,
+                    telegrammessageid: result.channel ? result.channel.messageId : null,
+                    telegramchatid: result.channel ? result.channel.chatId : null,
+                    personalmessages: personalMessages,
+                    snapshot: { groupId: String(id), attendance, sentAt: sentAtIso }
                 });
             } catch (lockErr) {
                 lockSaved = false;
@@ -1231,7 +1252,15 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             return res.json({
                 success: true,
                 lockSaved,
-                message: 'Davomat muvaffaqiyatli yuborildi!',
+                locked: true,
+                lock: lockView({
+                    date, locktype: 'students', groupid: String(id),
+                    lockedat: sentAtIso, sentat: sentAtIso,
+                    telegrammessageid: result.channel ? result.channel.messageId : null,
+                    telegramchatid: result.channel ? result.channel.chatId : null,
+                    personalmessages: personalMessages
+                }),
+                message: 'Davomat yuborildi va muzlatildi! Tahrirlash ' + EDIT_WINDOW_HOURS + ' soat ichida mumkin.',
                 result: {
                     channel: result.channel,
                     group: result.group,
@@ -1325,19 +1354,17 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
 
-        const { data: lock } = await supabase
-            .from('attendancelocks')
-            .select('*')
-            .eq('admincustomerid', String(userId))
-            .eq('date', date)
-            .eq('locktype', 'students')
-            .maybeSingle();
+        const lock = await findLock(userId, date, 'students', String(id));
 
         if (lock) {
-            return res.status(400).json({
+            return res.status(403).json({
                 success: false,
-                message: 'Bu kun allaqachon yuborilgan!',
-                locked: true
+                message: lockCanEdit(lock)
+                    ? 'Davomat yuborilgan va muzlatilgan. Tahrirlash uchun avval Tahrirlash tugmasini bosing.'
+                    : EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, tahrirlash mumkin emas!',
+                locked: true,
+                editExpired: !lockCanEdit(lock),
+                lock: lockView(lock)
             });
         }
 
@@ -1468,31 +1495,12 @@ router.get('/:id/attendance/lock-status', authAdminCustomer, async (req, res) =>
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
 
-        const { data: lock } = await supabase
-            .from('attendancelocks')
-            .select('*')
-            .eq('admincustomerid', String(userId))
-            .eq('date', date)
-            .eq('locktype', 'students')
-            .maybeSingle();
+        const lock = await findLock(userId, date, 'students', String(id));
 
         res.json({
             success: true,
             locked: !!lock,
-            lock: lock ? {
-                date: lock.date,
-                lockType: pick(lock, 'locktype', 'lockType'),
-                locktype: pick(lock, 'locktype', 'lockType'),
-                lockedAt: pick(lock, 'lockedat', 'lockedAt'),
-                lockedat: pick(lock, 'lockedat', 'lockedAt'),
-                sentAt: pick(lock, 'sentat', 'sentAt'),
-                sentat: pick(lock, 'sentat', 'sentAt'),
-                telegramMessageId: pick(lock, 'telegrammessageid', 'telegramMessageId') || null,
-                telegrammessageid: pick(lock, 'telegrammessageid', 'telegramMessageId') || null,
-                telegramChatId: pick(lock, 'telegramchatid', 'telegramChatId') || null,
-                telegramchatid: pick(lock, 'telegramchatid', 'telegramChatId') || null,
-                personalMessages: pick(lock, 'personalmessages', 'personalMessages') || []
-            } : null
+            lock: lockView(lock)
         });
     } catch (error) {
         console.error('❌ Lock status xatosi:', error);

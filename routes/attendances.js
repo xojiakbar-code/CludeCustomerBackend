@@ -10,7 +10,8 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
-const { safeAttendanceInsert, safeAttendanceUpdate, safeLockInsert, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { findLock, insertLock, deleteLock, lockView, lockCanEdit, EDIT_WINDOW_HOURS } = require('../utils/attendanceLocks');
 
 // ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
@@ -167,16 +168,18 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         const lockType = type === 'student' ? 'students' : (type === 'teacher' ? 'teachers' : 'staff');
 
-        // ❗ TUZATILDI: lock tekshiruvi JS da
-        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
-        const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+        const lock = await findLock(userId, date, lockType, groupId || undefined);
 
         if (lock) {
             return res.status(403).json({
                 success: false,
-                message: 'Bu kun uchun davomat yuborilgan va muzlatilgan.',
+                message: lockCanEdit(lock)
+                    ? 'Bu kun uchun davomat yuborilgan va muzlatilgan. Tahrirlash uchun avval Tahrirlash tugmasini bosing.'
+                    : EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, tahrirlash mumkin emas!',
                 locked: true,
-                action: 'unlock_first'
+                editExpired: !lockCanEdit(lock),
+                action: 'unlock_first',
+                lock: lockView(lock)
             });
         }
 
@@ -323,21 +326,12 @@ router.get('/lock-status', authAdminCustomer, async (req, res) => {
         if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
 
-        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
-        const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+        const lock = await findLock(userId, date, lockType, req.query.groupId || undefined);
 
         res.json({
             success: true,
             locked: !!lock,
-            lock: lock ? {
-                date: lock.date,
-                lockType: lockTypeOf(lock),
-                lockedAt: pick(lock, 'lockedat', 'lockedAt'),
-                sentAt: pick(lock, 'sentat', 'sentAt'),
-                telegramMessageId: pick(lock, 'telegrammessageid', 'telegramMessageId') || null,
-                telegramChatId: pick(lock, 'telegramchatid', 'telegramChatId') || null,
-                personalMessages: pick(lock, 'personalmessages', 'personalMessages') || []
-            } : null
+            lock: lockView(lock)
         });
     } catch (error) {
         console.error('❌ Lock status:', error);
@@ -358,11 +352,10 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
 
-        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
-        const existingLock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+        const existingLock = await findLock(userId, date, lockType, req.body.groupId || undefined);
 
         if (existingLock) {
-            return res.status(400).json({ success: false, message: 'Bu kun allaqachon yuborilgan.', locked: true });
+            return res.status(400).json({ success: false, message: 'Bu kun allaqachon yuborilgan va muzlatilgan.', locked: true, lock: lockView(existingLock) });
         }
 
         const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
@@ -514,7 +507,7 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
 
         let lockSaved = true;
         try {
-            await safeLockInsert(lockData);
+            await insertLock(lockData);
         } catch (lockErr) {
             // Telegram allaqachon yuborilgan — 500 qaytarish qayta yuborishga
             // olib keladi; xatoni javobda ochiq ko'rsatamiz.
@@ -537,7 +530,7 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         res.json({
             success: true,
             message: 'Davomat yuborildi va muzlatildi!',
-            lock: { date, lockType, lockedAt: lockData.lockedat, telegramMessageId: groupResult.messageId },
+            lock: lockView({ ...lockData, telegrammessageid: groupResult.messageId }),
             lockSaved,
             stats,
             group: { success: groupResult.success, error: groupResult.error },
@@ -561,14 +554,23 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
 
-        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
-        const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
+        const lock = await findLock(userId, date, lockType, groupId || undefined);
 
         if (!lock) return res.status(404).json({ success: false, message: 'Bu kun uchun lock topilmadi!' });
 
+        if (!lockCanEdit(lock)) {
+            return res.status(403).json({
+                success: false,
+                message: EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, endi tahrirlash mumkin emas!',
+                locked: true,
+                editExpired: true,
+                lock: lockView(lock)
+            });
+        }
+
         const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
         const user = (allUsers || []).find(u => String(rowId(u)) === String(userId));
-        const groupBot = await resolveGroupBot(supabase, userId);
+        const groupBot = (groupId ? await resolveGroupBot(supabase, userId, { groupId }) : null) || await resolveGroupBot(supabase, userId);
         const botToken = groupBot ? groupBot.token : null;
 
         let groupDeleted = false;
@@ -598,7 +600,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
             blockedCount = personalResult.blocked;
         }
 
-        await supabase.from('attendancelocks').delete().eq('id', String(rowId(lock)));
+        await deleteLock(lock);
 
         let message = '✅ Tahrirlash uchun ochildi.';
         const details = [];

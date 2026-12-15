@@ -85,6 +85,7 @@ async function getAdminSettings(userId) {
                     botToken: maskedToken,
                     botTokenSet: !!encToken,
                     botPasswordSet: !!s[K('BotPassword')],
+                    botPasswordRevealable: !!s[K('BotPasswordEnc')],
                     channelId: s[K('ChannelId')] || '',
                     channelType: s[K('ChannelType')] === 'group' ? 'group' : 'channel',
                     channelTitle: s[K('ChannelTitle')] || '',
@@ -110,11 +111,12 @@ async function getAdminSettings(userId) {
 
             // Token bo'sh/maskalangan kelsa — saqlangan eskisi ishlatiladi
             let token = String(body.botToken || '').trim();
-            if ((!token || token.includes('...') || token.includes('•')) && s[K('BotToken')]) token = decryptToken(s[K('BotToken')]) || '';
+            if ((!token || token.includes('...') || token.includes('•') || /^\*+$/.test(token)) && s[K('BotToken')]) token = decryptToken(s[K('BotToken')]) || '';
 
             const channel = normalizeChannelId(body.channelId);
             const channelType = body.channelType === 'group' ? 'group' : 'channel';
-            const pass = String(body.botPassword || '').trim();
+            let pass = String(body.botPassword || '').trim();
+            if (/^\*+$/.test(pass)) pass = ''; // ******** = o'zgarmagan
 
             if (!token) {
                 return res.status(400).json({ success: false, message: 'Bot Token majburiy!' });
@@ -167,7 +169,12 @@ async function getAdminSettings(userId) {
             };
 
             // Parol faqat kiritilsa yangilanadi (bo'sh bo'lsa eskisi o'zgarmaydi)
-            if (pass) newSettings[K('BotPassword')] = await bcrypt.hash(pass, 10);
+            if (pass) {
+                newSettings[K('BotPassword')] = await bcrypt.hash(pass, 10);
+                // Ko'z (reveal) uchun shifrlangan nusxa — faqat
+                // autentifikatsiyalangan reveal endpointi qaytaradi
+                newSettings[K('BotPasswordEnc')] = encryptToken(pass);
+            }
 
             const { data: updRows, error: updErr } = await supabase
                 .from('admincustomers')
@@ -188,6 +195,7 @@ async function getAdminSettings(userId) {
                     channelTitle: adminCheck.channelTitle,
                     verified: true,
                     botPasswordSet: pass ? true : !!s[K('BotPassword')],
+                    botPasswordRevealable: pass ? true : !!s[K('BotPasswordEnc')],
                     webhookSet: webhookResult.success
                 }
             });
@@ -208,7 +216,7 @@ async function getAdminSettings(userId) {
             const { s } = await getAdminSettings(req.userId);
 
             let token = String(body.botToken || '').trim();
-            if ((!token || token.includes('...') || token.includes('•')) && s[K('BotToken')]) {
+            if ((!token || token.includes('...') || token.includes('•') || /^\*+$/.test(token)) && s[K('BotToken')]) {
                 token = decryptToken(s[K('BotToken')]) || '';
             }
             if (!token) {
@@ -268,6 +276,43 @@ async function getAdminSettings(userId) {
     });
 
     // ─────────────────────────────────────────────────────────
+    // POST /api/settings/{teacher,staff}-bot/reveal
+    // Render uslubidagi ko'z tugmasi: saqlangan token/parolni
+    // faqat autentifikatsiyalangan adminning o'ziga qaytaradi.
+    // Body: { field: 'botToken' | 'botPassword' }
+    // ─────────────────────────────────────────────────────────
+    router.post(`${route}/reveal`, authAdminCustomer, async (req, res) => {
+        try {
+            const field = (req.body || {}).field;
+            const { s } = await getAdminSettings(req.userId);
+            res.set('Cache-Control', 'no-store');
+            if (field === 'botToken') {
+                const enc = s[K('BotToken')] || '';
+                const value = enc ? decryptToken(enc) : '';
+                if (!value) return res.status(404).json({ success: false, message: 'Saqlangan token topilmadi!' });
+                return res.json({ success: true, field, value });
+            }
+            if (field === 'botPassword') {
+                const enc = s[K('BotPasswordEnc')] || '';
+                const value = enc ? decryptToken(enc) : '';
+                if (!value) {
+                    return res.status(404).json({
+                        success: false,
+                        message: s[K('BotPassword')]
+                            ? 'Bu parol eski usulda (hash) saqlangan, ko\'rsatib bo\'lmaydi. Tahrirlash tugmasini bosib parolni qayta kiritib saqlang — keyin ko\'z bilan ko\'rish mumkin bo\'ladi.'
+                            : 'Saqlangan parol topilmadi!'
+                    });
+                }
+                return res.json({ success: true, field, value });
+            }
+            return res.status(400).json({ success: false, message: 'Noto\'g\'ri maydon!' });
+        } catch (error) {
+            console.error(`❌ POST ${type}-bot/reveal xatosi:`, error);
+            res.status(500).json({ success: false, message: 'Server xatosi!' });
+        }
+    });
+
+    // ─────────────────────────────────────────────────────────
     // DELETE /api/settings/{teacher,staff}-bot
     // ─────────────────────────────────────────────────────────
     router.delete(route, authAdminCustomer, async (req, res) => {
@@ -283,7 +328,7 @@ async function getAdminSettings(userId) {
                 } catch (e) {}
             }
 
-            const names = ['BotToken', 'BotTokenHash', 'BotPassword', 'ChannelId', 'ChannelType', 'BotUsername',
+            const names = ['BotToken', 'BotTokenHash', 'BotPassword', 'BotPasswordEnc', 'ChannelId', 'ChannelType', 'BotUsername',
                 'BotName', 'BotId', 'ChannelTitle', 'Verified', 'WebhookUrl', 'WebhookSetAt'];
             names.forEach((n) => { delete s[K(n)]; });
 
