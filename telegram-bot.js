@@ -47,7 +47,7 @@ function initBot() {
     }
 
     try {
-        mainBot = new TelegramBot(token, { polling: false });
+        mainBot = new TelegramBot(token, { polling: false, request: { timeout: 15000 } });
         isMainBotConfigured = true;
         console.log('✅ Asosiy Telegram bot tayyor');
         return mainBot;
@@ -71,7 +71,7 @@ function getBot(token) {
     if (botCache.has(realToken)) return botCache.get(realToken);
 
     try {
-        const b = new TelegramBot(realToken, { polling: false });
+        const b = new TelegramBot(realToken, { polling: false, request: { timeout: 15000 } });
         botCache.set(realToken, b);
         if (realToken !== token) botCache.set(token, b); // Ikkala kalit bilan ham keshlaymiz
         return b;
@@ -910,7 +910,7 @@ async function getGroupBot(group) {
     if (botCache.has(token)) return botCache.get(token);
 
     try {
-        const b = new TelegramBot(token, { polling: false });
+        const b = new TelegramBot(token, { polling: false, request: { timeout: 15000 } });
         botCache.set(token, b);
         console.log(`🤖 Guruh bot yaratildi: @${group.telegram.botUsername || 'unknown'}`);
         return b;
