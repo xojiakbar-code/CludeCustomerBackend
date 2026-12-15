@@ -52,8 +52,8 @@ function outUser(user) {
         language: user.language || 'uz',
         theme: user.theme || 'auto',
         avatar: user.avatar || null,
-        brandName: pick(user, 'brandname', 'brandName') || 'Admin Customer',
-        brandname: pick(user, 'brandname', 'brandName') || 'Admin Customer',
+        brandName: pick(user, 'brandname', 'brandName') || 'Clude CRM',
+        brandname: pick(user, 'brandname', 'brandName') || 'Clude CRM',
         logo: user.logo || null
     };
 }
