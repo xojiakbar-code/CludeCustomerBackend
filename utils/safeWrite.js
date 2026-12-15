@@ -279,6 +279,8 @@ function safeLockInsert(payload) {
             telegramchatid: ['telegram_chat_id'],
             personalmessages: ['personal_messages'],
             sentat: ['sent_at'],
+            editdeadline: ['edit_deadline', 'editDeadline'],
+            editdeadlinesource: ['edit_deadline_source', 'editDeadlineSource'],
             createdat: ['created_at']
         }
     });

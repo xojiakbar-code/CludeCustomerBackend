@@ -26,7 +26,7 @@ function resolveStaffBot(admin) {
     return { token, channelId: pick(s, 'staffChannelId', 'staffchannelid') || '' };
 }
 const { attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
-const { findLock, insertLock, deleteLock, lockView, lockCanEdit, EDIT_WINDOW_HOURS } = require('../utils/attendanceLocks');
+const { findLock, insertLock, deleteLock, lockView, lockCanEdit, resolveEditDeadline, formatDeadlineUz } = require('../utils/attendanceLocks');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -180,9 +180,12 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         // Lock yozish: phantom ustunlar safeWrite bilan chetlab o'tiladi;
         // xato bo'lsa javobda lockSaved:false ko'rsatiladi (telegram ketgan)
+        const dl = await resolveEditDeadline({ userId, lockType, date, people });
         let lockSaved = true;
         try {
         await insertLock({
+            editdeadline: dl.deadline ? dl.deadline.toISOString() : null,
+            editdeadlinesource: dl.source,
             id: crypto.randomUUID(),
             admincustomerid: String(userId),
             date: date,
@@ -205,13 +208,15 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
-            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (staffBot ? ' (xodimlar boti orqali)' : ' (guruh boti orqali)'),
+            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (staffBot ? ' (xodimlar boti orqali)' : ' (guruh boti orqali)') + ' Tahrirlash keyingi darsgacha' + (dl.deadline ? ' (' + formatDeadlineUz(dl.deadline) + ' gacha)' : '') + ' mumkin.',
             lockSaved,
             lock: lockView({
                 date: date,
                 locktype: lockType,
                 lockedat: new Date().toISOString(),
-                sentat: new Date().toISOString()
+                sentat: new Date().toISOString(),
+                editdeadline: dl.deadline ? dl.deadline.toISOString() : null,
+                editdeadlinesource: dl.source
             }),
             stats: stats,
             channel: {
@@ -255,7 +260,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         if (!lockCanEdit(lock)) {
             return res.status(403).json({
                 success: false,
-                message: EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, endi tahrirlash mumkin emas!',
+                message: 'Keyingi dars vaqti o\'tgan. Davomat to\'liq muzlagan, endi tahrirlash mumkin emas!',
                 locked: true,
                 editExpired: true,
                 lock: lockView(lock)

@@ -11,7 +11,7 @@ const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
 const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
-const { findLock, insertLock, deleteLock, lockView, lockCanEdit, EDIT_WINDOW_HOURS } = require('../utils/attendanceLocks');
+const { findLock, insertLock, deleteLock, lockView, lockCanEdit } = require('../utils/attendanceLocks');
 
 // ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
@@ -175,7 +175,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
                 success: false,
                 message: lockCanEdit(lock)
                     ? 'Bu kun uchun davomat yuborilgan va muzlatilgan. Tahrirlash uchun avval Tahrirlash tugmasini bosing.'
-                    : EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, tahrirlash mumkin emas!',
+                    : 'Keyingi dars vaqti o\'tgan. Davomat to\'liq muzlagan, tahrirlash mumkin emas!',
                 locked: true,
                 editExpired: !lockCanEdit(lock),
                 action: 'unlock_first',
@@ -506,8 +506,10 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         };
 
         let lockSaved = true;
+        let savedLock = lockData;
         try {
-            await insertLock(lockData);
+            const inserted = await insertLock(lockData);
+            if (inserted && inserted.lock) savedLock = inserted.lock;
         } catch (lockErr) {
             // Telegram allaqachon yuborilgan — 500 qaytarish qayta yuborishga
             // olib keladi; xatoni javobda ochiq ko'rsatamiz.
@@ -529,8 +531,8 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
-            message: 'Davomat yuborildi va muzlatildi!',
-            lock: lockView({ ...lockData, telegrammessageid: groupResult.messageId }),
+            message: 'Davomat yuborildi va muzlatildi! Tahrirlash keyingi darsgacha mumkin.',
+            lock: lockView({ ...savedLock, telegrammessageid: groupResult.messageId }),
             lockSaved,
             stats,
             group: { success: groupResult.success, error: groupResult.error },
@@ -561,7 +563,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         if (!lockCanEdit(lock)) {
             return res.status(403).json({
                 success: false,
-                message: EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, endi tahrirlash mumkin emas!',
+                message: 'Keyingi dars vaqti o\'tgan. Davomat to\'liq muzlagan, endi tahrirlash mumkin emas!',
                 locked: true,
                 editExpired: true,
                 lock: lockView(lock)

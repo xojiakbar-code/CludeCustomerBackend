@@ -17,7 +17,7 @@ const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
 const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, attStatusField, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
-const { findLock, insertLock, lockView, lockCanEdit, EDIT_WINDOW_HOURS } = require('../utils/attendanceLocks');
+const { findLock, insertLock, lockView, lockCanEdit, resolveEditDeadline, formatDeadlineUz } = require('../utils/attendanceLocks');
 
 
 // Kanal ID: -100... raqam yoki @username (t.me/username ham) — Bot API chat_id ikkalasini ham qabul qiladi
@@ -1229,6 +1229,7 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
                     ? [{ telegramId: result.teacher.chatId, messageId: result.teacher.messageId, studentName: 'O\'qituvchi' }]
                     : [])
             ];
+            const dl = await resolveEditDeadline({ userId, lockType: 'students', groupId: String(id), date, group });
             try {
                 await insertLock({
                     id: crypto.randomUUID(),
@@ -1236,6 +1237,8 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
                     groupid: String(id),
                     date,
                     locktype: 'students',
+                    editdeadline: dl.deadline ? dl.deadline.toISOString() : null,
+                    editdeadlinesource: dl.source,
                     lockedat: sentAtIso,
                     lockedby: String(userId),
                     sentat: sentAtIso,
@@ -1256,11 +1259,13 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
                 lock: lockView({
                     date, locktype: 'students', groupid: String(id),
                     lockedat: sentAtIso, sentat: sentAtIso,
+                    editdeadline: dl.deadline ? dl.deadline.toISOString() : null,
+                    editdeadlinesource: dl.source,
                     telegrammessageid: result.channel ? result.channel.messageId : null,
                     telegramchatid: result.channel ? result.channel.chatId : null,
                     personalmessages: personalMessages
                 }),
-                message: 'Davomat yuborildi va muzlatildi! Tahrirlash ' + EDIT_WINDOW_HOURS + ' soat ichida mumkin.',
+                message: 'Davomat yuborildi va muzlatildi! Tahrirlash keyingi darsgacha' + (dl.deadline ? ' (' + formatDeadlineUz(dl.deadline) + ' gacha)' : '') + ' mumkin.',
                 result: {
                     channel: result.channel,
                     group: result.group,
@@ -1361,7 +1366,7 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
                 success: false,
                 message: lockCanEdit(lock)
                     ? 'Davomat yuborilgan va muzlatilgan. Tahrirlash uchun avval Tahrirlash tugmasini bosing.'
-                    : EDIT_WINDOW_HOURS + ' soat o\'tgan. Davomat to\'liq muzlagan, tahrirlash mumkin emas!',
+                    : 'Keyingi dars vaqti o\'tgan. Davomat to\'liq muzlagan, tahrirlash mumkin emas!',
                 locked: true,
                 editExpired: !lockCanEdit(lock),
                 lock: lockView(lock)
