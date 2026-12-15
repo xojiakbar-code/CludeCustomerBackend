@@ -214,25 +214,27 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         const safeAmount = toSafeMoney(amount);
         const type = paymentType || 'student_fee';
+        const isOtherIncome = type === 'other_income';
+        const effMonth = month || new Date().toISOString().slice(0, 7);
 
-        if (!teacherId || safeAmount <= 0 || !month) {
+        if (safeAmount <= 0 || (!isOtherIncome && (!teacherId || !month))) {
             return res.status(400).json({ success: false, message: 'Maydonlar majburiy!' });
         }
         if (type === 'student_fee' && !studentId) {
             return res.status(400).json({ success: false, message: 'O\'quvchi tanlanishi kerak!' });
         }
 
-        const teacher = await getTeacher(teacherId, userId);
-        if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        const teacher = isOtherIncome ? null : await getTeacher(teacherId, userId);
+        if (!isOtherIncome && !teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
 
-        let expectedAmount = toSafeMoney(pick(teacher, 'paymentamount', 'paymentAmount') || teacher.salary || 0);
+        let expectedAmount = isOtherIncome ? 0 : toSafeMoney(pick(teacher, 'paymentamount', 'paymentAmount') || teacher.salary || 0);
         if (type === 'student_fee') {
             const student = await getStudent(studentId, userId);
             if (!student) return res.status(403).json({ success: false, message: 'O\'quvchi topilmadi!' });
             expectedAmount = toSafeMoney(pick(student, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment') || 0);
         }
 
-        let finalStatus = status || 'unpaid';
+        let finalStatus = status || (isOtherIncome ? 'paid' : 'unpaid');
         let scheduledIso = null;
         if (finalStatus === 'pending' && scheduledAt) {
             const sd = new Date(scheduledAt);
@@ -249,15 +251,15 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         const payment = {
             id: crypto.randomUUID(),
-            studentid: type === 'teacher_salary' ? null : String(studentId),
-            teacherid: String(teacherId),
+            studentid: (type === 'teacher_salary' || isOtherIncome) ? null : String(studentId),
+            teacherid: isOtherIncome ? null : String(teacherId),
             admincustomerid: String(userId),
             amount: safeAmount,
-            month,
+            month: effMonth,
             status: finalStatus,
             paymenttype: type,
             paymentmethod: paymentMethod || 'cash',
-            category: getSubjectCategory(teacher.subject),
+            category: teacher ? getSubjectCategory(teacher.subject) : 'Boshqa',
             note: stripScheduledMarker(note || ''),
             paidat: paymentDate.toISOString(),
             scheduledat: scheduledIso,
@@ -273,7 +275,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
         // To'lov yozildi: qarz hisobi xato bersa ham 500 qaytarmaymiz
         let warning = null;
         try {
-            if (finalStatus === 'paid') {
+            if (finalStatus === 'paid' && !isOtherIncome) {
                 await applyPaymentToOldestDebts({
                     adminId: userId,
                     entityType: type === 'teacher_salary' ? 'teacher' : 'student',
@@ -319,11 +321,12 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         const payment = await getPayment(id, userId);
         if (!payment) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const teacher = await getTeacher(pick(payment, 'teacherid', 'teacherId'), userId);
-        if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
-
         const pType = pick(payment, 'paymenttype', 'paymentType') || 'student_fee';
-        let expectedAmount = toSafeMoney(pick(teacher, 'paymentamount', 'paymentAmount') || teacher.salary || 0);
+        const isOtherIncome = pType === 'other_income';
+        const teacher = isOtherIncome ? null : await getTeacher(pick(payment, 'teacherid', 'teacherId'), userId);
+        if (!isOtherIncome && !teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+
+        let expectedAmount = isOtherIncome ? 0 : toSafeMoney(pick(teacher, 'paymentamount', 'paymentAmount') || teacher.salary || 0);
         if (pType === 'student_fee') {
             const sid = pick(payment, 'studentid', 'studentId');
             const student = sid ? await getStudent(sid, userId) : null;
@@ -382,7 +385,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
 
         let warning = null;
         try {
-            if (payment.status !== 'paid' && nextStatus === 'paid') {
+            if (!isOtherIncome && payment.status !== 'paid' && nextStatus === 'paid') {
                 const targetId = pType === 'teacher_salary'
                     ? pick(payment, 'teacherid', 'teacherId')
                     : pick(payment, 'studentid', 'studentId');
@@ -430,8 +433,10 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
         const payment = await getPayment(id, userId);
         if (!payment) return res.status(404).json({ success: false, message: 'Topilmadi!' });
 
-        const teacher = await getTeacher(pick(payment, 'teacherid', 'teacherId'), userId);
-        if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        if ((pick(payment, 'paymenttype', 'paymentType') || '') !== 'other_income') {
+            const teacher = await getTeacher(pick(payment, 'teacherid', 'teacherId'), userId);
+            if (!teacher) return res.status(403).json({ success: false, message: 'Ruxsat yo\'q!' });
+        }
 
         await supabase.from('payments').delete().eq('id', String(id));
         res.json({ success: true, message: 'O\'chirildi!' });

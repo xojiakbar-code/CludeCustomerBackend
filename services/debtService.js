@@ -217,7 +217,26 @@ async function processDueDebtsForRow(entityType, row) {
     const anchorIso = normalizeIsoDate(pick(row, 'paymentanchor', 'paymentAnchor')) || startIso;
     let nextIso = normalizeIsoDate(pick(row, 'nextpaymentdate', 'nextPaymentDate'));
 
-    if (amount <= 0) return 0;
+    if (amount <= 0) {
+        // Summa belgilanmagan (0): qarz yaratib bo'lmaydi. Muddat o'tib ketgan
+        // bo'lsa keyingi siklga suramiz — aks holda taymer abadiy
+        // "Vaqti keldi"da qotib, qarz ham 0 bo'lib turaverardi.
+        const dueIso = nextIso || (startIso ? computeInitialNextPaymentDate(pType, startIso) : null);
+        if (dueIso && new Date(dueIso).getTime() <= Date.now()) {
+            let nd = dueIso, guard2 = 0;
+            while (nd && new Date(nd).getTime() <= Date.now() && guard2 < MAX_CATCHUP_CYCLES) {
+                guard2++;
+                nd = computeNextCycleDate(pType, anchorIso || nd, nd);
+            }
+            if (nd) {
+                await safeUpdateRow(getEntityTable(entityType), entityId, {
+                    nextpaymentdate: nd, updatedat: new Date().toISOString()
+                });
+                row.nextpaymentdate = nd;
+            }
+        }
+        return 0;
+    }
     if (!startIso && !nextIso) return 0;
 
     if (!nextIso && startIso) {
