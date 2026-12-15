@@ -41,7 +41,12 @@ function webhookBaseUrl() {
 async function getAdminSettings(userId) {
     const { data } = await supabase.from('admincustomers').select('*').eq('id', String(userId)).maybeSingle();
     if (!data) return { admin: null, s: {} };
-    const s = pick(data, 'telegramsettings', 'telegramSettings') || {};
+    let s = pick(data, 'telegramsettings', 'telegramSettings') || {};
+    // jsonb ba'zan string bo'lib qaytishi mumkin — parse qilamiz,
+    // aks holda spread asosiy bot kalitlarini yo'qotadi va badge
+    // "Sozlanmagan" bo'lib qoladi.
+    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
+    if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
     return { admin: data, s };
 }
 
@@ -150,10 +155,13 @@ async function getAdminSettings(userId) {
             // Parol faqat kiritilsa yangilanadi (bo'sh bo'lsa eskisi o'zgarmaydi)
             if (pass) newSettings[K('BotPassword')] = await bcrypt.hash(pass, 10);
 
-            await supabase
+            const { data: updRows, error: updErr } = await supabase
                 .from('admincustomers')
                 .update({ telegramsettings: newSettings, updatedat: new Date().toISOString() })
-                .eq('id', String(req.userId));
+                .eq('id', String(req.userId))
+                .select('id');
+            if (updErr) throw new Error(updErr.message);
+            if (!updRows || updRows.length === 0) throw new Error('Admin topilmadi, sozlama saqlanmadi!');
 
             res.json({
                 success: true,
@@ -230,23 +238,27 @@ function mainSettingsView(s) {
     }
     return {
         botToken: maskedToken,
-        botTokenSet: !!encToken,
+        // Token kaliti yo'qolsa ham hash/username+verified saqlangan
+        // bo'lsa bot ulangan hisoblanadi (badge Sozlanmagan demaydi)
+        botTokenSet: !!encToken || !!s.botTokenHash || !!(s.botUsername && (s.verified === true || s.verified === 'true')),
         channelId: pick(s, 'channelId', 'channelid') || '',
         botUsername: s.botUsername || '',
         botName: s.botName || '',
         channelTitle: s.channelTitle || '',
-        verified: s.verified === true,
+        verified: s.verified === true || s.verified === 'true',
         enabled: s.enabled !== false
     };
 }
 
 async function saveMainSettings(userId, s, patch) {
     const newSettings = { ...s, ...patch };
-    const { error } = await supabase
+    const { data: rows, error } = await supabase
         .from('admincustomers')
         .update({ telegramsettings: newSettings, updatedat: new Date().toISOString() })
-        .eq('id', String(userId));
+        .eq('id', String(userId))
+        .select('id');
     if (error) throw new Error(error.message);
+    if (!rows || rows.length === 0) throw new Error('Admin topilmadi, Telegram sozlamasi saqlanmadi!');
     return newSettings;
 }
 

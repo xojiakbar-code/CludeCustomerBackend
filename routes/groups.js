@@ -16,7 +16,7 @@ const telegramBot = require('../telegram-bot');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
-const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, attStatusField, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, safeLockInsert, attStatusField, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 const STRIPPABLE_OPTIONAL_COLS = new Set([
     'type', 'subject', 'description', 'avatar', 'password', 'teachername'
@@ -1026,7 +1026,8 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { date, attendance } = req.body;
+        const { date } = req.body;
+        let { attendance } = req.body;
 
         if (!id) {
             return res.status(400).json({ success: false, message: 'ID xato!' });
@@ -1036,11 +1037,27 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         }
 
+        // attendance body'da kelmasa bazadagi saqlangan davomat olinadi
+        // (guruh kartasi/modal faqat {date} yuboradi)
         if (!attendance || !Array.isArray(attendance) || attendance.length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Davomat ma'lumotlari majburiy!"
-            });
+            const { data: attRows } = await supabase.from('attendances').select('*').limit(1000);
+            attendance = (attRows || [])
+                .filter(a => String(a.date).split('T')[0] === String(date).split('T')[0]
+                    && attTypeOf(a) === 'student'
+                    && String(pick(a, 'groupid', 'groupId') || '') === String(id)
+                    && pick(a, 'studentid', 'studentId'))
+                .map(a => ({
+                    studentId: String(pick(a, 'studentid', 'studentId')),
+                    attendance: attStatusOf(a),
+                    reason: a.reason || ''
+                }))
+                .filter(a => a.attendance);
+            if (attendance.length === 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Bu guruh uchun shu kunda davomat belgilanmagan! Avval davomatni belgilang va Saqlang."
+                });
+            }
         }
 
         const group = await getGroup(id, userId);
@@ -1160,8 +1177,27 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
                 console.error('❌ groupattendancelogs yozilmadi:', logErr.message);
             }
 
+            let lockSaved = true;
+            try {
+                await safeLockInsert({
+                    id: crypto.randomUUID(),
+                    admincustomerid: String(userId),
+                    groupid: String(id),
+                    date,
+                    locktype: 'students',
+                    lockedat: new Date().toISOString(),
+                    lockedby: String(userId),
+                    sentat: new Date().toISOString(),
+                    snapshot: { groupId: String(id), attendance }
+                });
+            } catch (lockErr) {
+                lockSaved = false;
+                console.error('❌ Guruh davomat lock saqlanmadi:', lockErr.message);
+            }
+
             return res.json({
                 success: true,
+                lockSaved,
                 message: 'Davomat muvaffaqiyatli yuborildi!',
                 result: {
                     channel: result.channel,
@@ -1239,7 +1275,8 @@ const safeAttUpdate = safeAttendanceUpdate;
 router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
-        const { date, attendance } = req.body;
+        const { date } = req.body;
+        let { attendance } = req.body;
         const userId = req.userId;
 
         if (!id) {
