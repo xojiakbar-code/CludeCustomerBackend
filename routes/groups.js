@@ -18,6 +18,8 @@ const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync')
 const { getTashkentDateStr } = require('../utils/timeHelpers');
 const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, attStatusField, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 const { findLock, insertLock, lockView, lockCanEdit, resolveEditDeadline, formatDeadlineUz } = require('../utils/attendanceLocks');
+const { hasScheduleOn } = require('../utils/scheduleGate');
+const { ensureAbsenceWarnings, monthKeyOfDate } = require('../utils/absenceWarnings');
 
 
 // Kanal ID: -100... raqam yoki @username (t.me/username ham) — Bot API chat_id ikkalasini ham qabul qiladi
@@ -1252,6 +1254,7 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
                 console.error('❌ Guruh davomat lock saqlanmadi:', lockErr.message);
             }
 
+            ensureAbsenceWarnings(userId, { personType: 'student', monthKey: monthKeyOfDate(date) || undefined }).catch(() => {});
             return res.json({
                 success: true,
                 lockSaved,
@@ -1357,6 +1360,10 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
         const group = await getGroup(id, userId);
         if (!group) {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
+        }
+
+        if (req.body.scheduleGate && !req.body.scheduleOverride && !hasScheduleOn(group.schedule, date)) {
+            return res.status(403).json({ success: false, scheduleLocked: true, message: 'Bugun dars kuni emas. Davomat qilish uchun avval qulfni oching.' });
         }
 
         const lock = await findLock(userId, date, 'students', String(id));
@@ -1466,6 +1473,7 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
                 savedCount, errors
             });
         }
+        ensureAbsenceWarnings(userId, { personType: 'student', monthKey: monthKeyOfDate(date) || undefined }).catch(() => {});
         res.json({
             success: true,
             message: `✅ ${savedCount} ta o'quvchi davomati saqlandi!`,

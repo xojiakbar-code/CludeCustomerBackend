@@ -10,6 +10,9 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
+const { resolveStaffBot, STAFF_BOT_ERROR } = require('../utils/staffBot');
+const { personHasScheduleOn, hasScheduleOn } = require('../utils/scheduleGate');
+const { ensureAbsenceWarnings, monthKeyOfDate } = require('../utils/absenceWarnings');
 const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 const { findLock, insertLock, deleteLock, lockView, lockCanEdit } = require('../utils/attendanceLocks');
 
@@ -159,11 +162,29 @@ router.get('/', authAdminCustomer, async (req, res) => {
 });
 
 // ============================================================
+// GET /api/attendances/absence-warnings — qoldirish ogohlantirishi
+// ?personType=student|teacher|staff&personId=... (profil banneri)
+// ============================================================
+router.get('/absence-warnings', authAdminCustomer, async (req, res) => {
+    try {
+        const { personType, personId } = req.query;
+        if (!['student', 'teacher', 'staff'].includes(personType) || !personId) {
+            return res.status(400).json({ success: false, message: 'personType va personId majburiy!' });
+        }
+        const warnings = await ensureAbsenceWarnings(req.userId, { personType, personId: String(personId) });
+        res.json({ success: true, warning: warnings[0] || null, data: warnings });
+    } catch (error) {
+        console.error('❌ Absence warnings:', error);
+        res.json({ success: true, warning: null, data: [] });
+    }
+});
+
+// ============================================================
 // POST /api/attendances — davomat saqlash (upsert)
 // ============================================================
 router.post('/', authAdminCustomer, async (req, res) => {
     try {
-        const { studentId, staffId, teacherId, date, attendance, type, reason, groupId } = req.body;
+        const { studentId, staffId, teacherId, date, attendance, type, reason, groupId, scheduleOverride, scheduleGate } = req.body;
         const userId = req.userId;
 
         const lockType = type === 'student' ? 'students' : (type === 'teacher' ? 'teachers' : 'staff');
@@ -211,6 +232,9 @@ router.post('/', authAdminCustomer, async (req, res) => {
             if (teacher.status === 'frozen' || teacher.status === 'inactive') {
                 return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
             }
+            if (scheduleGate && !scheduleOverride && !personHasScheduleOn(teacher, 'teacher', date)) {
+                return res.status(403).json({ success: false, scheduleLocked: true, message: 'Bugun dars kuni emas. Davomat qilish uchun avval qulfni oching.' });
+            }
 
             const allAtt = await fetchAllRows('attendances');
             const ex = allAtt.find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === 'teacher');
@@ -235,6 +259,9 @@ router.post('/', authAdminCustomer, async (req, res) => {
             if (!staff) return res.status(403).json({ success: false, message: 'Xodim topilmadi!' });
             if (staff.status === 'frozen' || staff.status === 'inactive') {
                 return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
+            }
+            if (scheduleGate && !scheduleOverride && !personHasScheduleOn(staff, 'staff', date)) {
+                return res.status(403).json({ success: false, scheduleLocked: true, message: 'Bugun ish kuni emas. Davomat qilish uchun avval qulfni oching.' });
             }
 
             const allAtt = await fetchAllRows('attendances');
@@ -267,6 +294,13 @@ router.post('/', authAdminCustomer, async (req, res) => {
             }
 
             const groupObjId = groupId || null;
+            if (scheduleGate && !scheduleOverride && groupObjId) {
+                const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
+                const grp = (allGroups || []).find(g => String(rowId(g)) === String(groupObjId));
+                if (grp && !hasScheduleOn(grp.schedule, date)) {
+                    return res.status(403).json({ success: false, scheduleLocked: true, message: 'Bugun dars kuni emas. Davomat qilish uchun avval qulfni oching.' });
+                }
+            }
 
             const allAtt = await fetchAllRows('attendances');
             const exList = allAtt.filter(a => String(studentIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === 'student' && String(groupIdOf(a) || '') === String(groupObjId || ''));
@@ -303,11 +337,14 @@ router.post('/', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Noto\'g\'ri type!' });
         }
 
+        ensureAbsenceWarnings(userId, { personType: type, personId: String(entityId), monthKey: monthKeyOfDate(date) || undefined }).catch(() => {});
+
         res.json({
             success: true,
             message: 'Davomat saqlandi!',
             data: saved,
-            upserted: wasUpserted
+            upserted: wasUpserted,
+            scheduleOverride: !!scheduleOverride
         });
     } catch (error) {
         console.error('❌ Attendance create:', error);
@@ -363,11 +400,18 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         const tgSettings = tgSettingsOf(user);
         const schoolName = pick(user, 'schoolname', 'schoolName') || '';
 
-        // Davomat FAQAT Guruhlar panelidagi bot orqali (asosiy bot emas)
-        const groupBot = await resolveGroupBot(supabase, userId);
-        if (!groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
-        const botToken = groupBot.token;
-        const channelId = groupBot.channelId;
+        // QAT'IY AJRATISH: xodimlar FAQAT xodimlar boti (fallback yo'q),
+        // o'qituvchi/o'quvchi FAQAT Guruhlar panelidagi bot.
+        let botToken, channelId;
+        if (lockType === 'staff') {
+            const staffBot = resolveStaffBot(user);
+            if (!staffBot) return res.status(400).json({ success: false, message: STAFF_BOT_ERROR, action: 'setup_staff_telegram' });
+            botToken = staffBot.token; channelId = staffBot.channelId;
+        } else {
+            const groupBot = await resolveGroupBot(supabase, userId);
+            if (!groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
+            botToken = groupBot.token; channelId = groupBot.channelId;
+        }
 
         const [teachersRes, studentsRes, staffRes] = await Promise.all([
             supabase.from('teachers').select('*').limit(1000),
@@ -529,6 +573,8 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             if (notifErr) console.error('❌ Bildirishnoma yozilmadi:', notifErr.message);
         }
 
+        ensureAbsenceWarnings(userId, { monthKey: monthKeyOfDate(date) || undefined, force: true }).catch(() => {});
+
         res.json({
             success: true,
             message: 'Davomat yuborildi va muzlatildi! Tahrirlash keyingi darsgacha mumkin.',
@@ -572,8 +618,15 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
         const user = (allUsers || []).find(u => String(rowId(u)) === String(userId));
-        const groupBot = (groupId ? await resolveGroupBot(supabase, userId, { groupId }) : null) || await resolveGroupBot(supabase, userId);
-        const botToken = groupBot ? groupBot.token : null;
+        // QAT'IY AJRATISH: xodim xabarini faqat xodimlar boti o'chiradi.
+        let botToken = null;
+        if (lockType === 'staff') {
+            const staffBot = resolveStaffBot(user);
+            botToken = staffBot ? staffBot.token : null;
+        } else {
+            const groupBot = (groupId ? await resolveGroupBot(supabase, userId, { groupId }) : null) || await resolveGroupBot(supabase, userId);
+            botToken = groupBot ? groupBot.token : null;
+        }
 
         let groupDeleted = false;
         let personalDeleted = 0;

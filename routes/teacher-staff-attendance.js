@@ -10,21 +10,9 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
-const { decryptToken } = require('../utils/tokenHelpers');
 
-// Xodimlar davomat boti (Davomat sahifasida sozlanadi,
-// telegramsettings ichida staffBotToken/staffChannelId).
-// Sozlangan bo'lsa xodimlar davomati shu bot orqali ketadi.
-function resolveStaffBot(admin) {
-    let s = admin ? (pick(admin, 'telegramsettings', 'telegramSettings') || {}) : {};
-    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
-    const enc = pick(s, 'staffBotToken', 'staffbottoken');
-    if (!enc) return null;
-    let token = null;
-    try { token = decryptToken(enc); } catch (e) { token = null; }
-    if (!token) return null;
-    return { token, channelId: pick(s, 'staffChannelId', 'staffchannelid') || '' };
-}
+const { resolveStaffBot, STAFF_BOT_ERROR } = require('../utils/staffBot');
+const { ensureAbsenceWarnings, monthKeyOfDate } = require('../utils/absenceWarnings');
 const { attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 const { findLock, insertLock, deleteLock, lockView, lockCanEdit, resolveEditDeadline, formatDeadlineUz } = require('../utils/attendanceLocks');
 
@@ -79,17 +67,19 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
-        // Xodimlar: Davomat sahifasidagi xodimlar boti sozlangan bo'lsa
-        // o'sha bot, bo'lmasa Guruhlar panelidagi bot.
-        // O'qituvchilar: belgilangan o'qituvchining guruh boti; bo'lmasa birinchi guruh boti.
+        // QAT'IY AJRATISH: xodimlar FAQAT xodimlar boti (fallback yo'q),
+        // o'qituvchilar FAQAT guruh boti (xodimlar boti hech qachon).
         const staffBot = type === 'staff' ? resolveStaffBot(admin) : null;
+        if (type === 'staff' && !staffBot) {
+            return res.status(400).json({ success: false, message: STAFF_BOT_ERROR, action: 'setup_staff_telegram' });
+        }
         let teacherIds = [];
         if (type === 'teachers') {
             const { data: atts } = await supabase.from('attendances').select('*').limit(1000);
             teacherIds = [...new Set((atts || []).filter(a => String(pick(a,'admincustomerid','adminCustomerId')) === String(userId) && String(a.date).split('T')[0] === String(date).split('T')[0] && pick(a,'teacherid','teacherId')).map(a => String(pick(a,'teacherid','teacherId'))))];
         }
-        const groupBot = staffBot ? null : await resolveGroupBot(supabase, userId, { teacherIds });
-        if (!staffBot && !groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
+        const groupBot = type === 'staff' ? null : await resolveGroupBot(supabase, userId, { teacherIds });
+        if (type !== 'staff' && !groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
         const botToken = staffBot ? staffBot.token : groupBot.token;
         const channelId = staffBot ? staffBot.channelId : groupBot.channelId;
         const usedMainBot = false;
@@ -206,6 +196,8 @@ router.post('/send', authAdminCustomer, async (req, res) => {
             console.error('❌ Attendance lock saqlanmadi:', lockErr.message);
         }
 
+        ensureAbsenceWarnings(userId, { personType: attendanceType, monthKey: monthKeyOfDate(date) || undefined }).catch(() => {});
+
         res.json({
             success: true,
             message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (staffBot ? ' (xodimlar boti orqali)' : ' (guruh boti orqali)') + ' Tahrirlash keyingi darsgacha' + (dl.deadline ? ' (' + formatDeadlineUz(dl.deadline) + ' gacha)' : '') + ' mumkin.',
@@ -269,14 +261,11 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
-        // Xabar qaysi bot orqali ketgan bo'lsa o'sha bot o'chira oladi:
-        // xodimlarda avval xodimlar boti, keyin guruh boti sinab ko'riladi.
+        // QAT'IY AJRATISH: xodim xabarini faqat xodimlar boti,
+        // o'qituvchi xabarini faqat guruh boti o'chiradi.
         const staffBot = type === 'staff' ? resolveStaffBot(admin) : null;
-        const groupBot = await resolveGroupBot(supabase, userId);
-        const candidateTokens = [...new Set([
-            staffBot ? staffBot.token : null,
-            groupBot ? groupBot.token : null
-        ].filter(Boolean))];
+        const groupBot = type === 'staff' ? null : await resolveGroupBot(supabase, userId);
+        const candidateTokens = [staffBot ? staffBot.token : (groupBot ? groupBot.token : null)].filter(Boolean);
 
         let groupDeleted = false;
         let personalDeleted = 0;
