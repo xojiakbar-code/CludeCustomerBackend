@@ -9,9 +9,9 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
-const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
 
 const { resolveStaffBot, STAFF_BOT_ERROR } = require('../utils/staffBot');
+const { resolveTeacherBot, TEACHER_BOT_ERROR } = require('../utils/teacherBot');
 const { ensureAbsenceWarnings, monthKeyOfDate } = require('../utils/absenceWarnings');
 const { attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 const { findLock, insertLock, deleteLock, lockView, lockCanEdit, resolveEditDeadline, formatDeadlineUz } = require('../utils/attendanceLocks');
@@ -67,21 +67,18 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
-        // QAT'IY AJRATISH: xodimlar FAQAT xodimlar boti (fallback yo'q),
-        // o'qituvchilar FAQAT guruh boti (xodimlar boti hech qachon).
+        // QAT'IY AJRATISH: xodimlar FAQAT xodimlar boti, o'qituvchilar
+        // FAQAT o'qituvchilar boti (fallback yo'q, aralashmaydi).
         const staffBot = type === 'staff' ? resolveStaffBot(admin) : null;
         if (type === 'staff' && !staffBot) {
             return res.status(400).json({ success: false, message: STAFF_BOT_ERROR, action: 'setup_staff_telegram' });
         }
-        let teacherIds = [];
-        if (type === 'teachers') {
-            const { data: atts } = await supabase.from('attendances').select('*').limit(1000);
-            teacherIds = [...new Set((atts || []).filter(a => String(pick(a,'admincustomerid','adminCustomerId')) === String(userId) && String(a.date).split('T')[0] === String(date).split('T')[0] && pick(a,'teacherid','teacherId')).map(a => String(pick(a,'teacherid','teacherId'))))];
+        const teacherBot = type === 'teachers' ? resolveTeacherBot(admin) : null;
+        if (type === 'teachers' && !teacherBot) {
+            return res.status(400).json({ success: false, message: TEACHER_BOT_ERROR, action: 'setup_teacher_telegram' });
         }
-        const groupBot = type === 'staff' ? null : await resolveGroupBot(supabase, userId, { teacherIds });
-        if (type !== 'staff' && !groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
-        const botToken = staffBot ? staffBot.token : groupBot.token;
-        const channelId = staffBot ? staffBot.channelId : groupBot.channelId;
+        const botToken = staffBot ? staffBot.token : teacherBot.token;
+        const channelId = staffBot ? staffBot.channelId : teacherBot.channelId;
         const usedMainBot = false;
 
         const peopleCollection = type === 'teachers' ? 'teachers' : 'staff';
@@ -262,10 +259,10 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         const admin = await findAdmin(userId);
 
         // QAT'IY AJRATISH: xodim xabarini faqat xodimlar boti,
-        // o'qituvchi xabarini faqat guruh boti o'chiradi.
+        // o'qituvchi xabarini faqat o'qituvchilar boti o'chiradi.
         const staffBot = type === 'staff' ? resolveStaffBot(admin) : null;
-        const groupBot = type === 'staff' ? null : await resolveGroupBot(supabase, userId);
-        const candidateTokens = [staffBot ? staffBot.token : (groupBot ? groupBot.token : null)].filter(Boolean);
+        const teacherBot = type === 'teachers' ? resolveTeacherBot(admin) : null;
+        const candidateTokens = [staffBot ? staffBot.token : (teacherBot ? teacherBot.token : null)].filter(Boolean);
 
         let groupDeleted = false;
         let personalDeleted = 0;

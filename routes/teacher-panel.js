@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot } = require('../utils/groupBot');
+const { resolveTeacherBot } = require('../utils/teacherBot');
 const { escapeMd } = require('../utils/misc');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
 const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
@@ -464,8 +465,9 @@ router.post('/self-attendance', teacherPanelAuth, async (req, res) => {
 
         if (telegramUser) {
             const admin = await findAdminById(pick(teacher, 'admincustomerid', 'adminCustomerId'));
-            const gb = await resolveGroupBot(supabase, pick(teacher,'admincustomerid','adminCustomerId'), { teacherIds: [rowId(teacher)] });
-            const botToken = gb ? gb.token : null;
+            // O'qituvchi shaxsiy davomati FAQAT o'qituvchilar boti orqali
+            const tb = resolveTeacherBot(admin);
+            const botToken = tb ? tb.token : null;
 
             if (botToken) {
                 const bot = telegramBot.getBot(botToken);

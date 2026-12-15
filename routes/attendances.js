@@ -11,6 +11,7 @@ const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
 const { resolveStaffBot, STAFF_BOT_ERROR } = require('../utils/staffBot');
+const { resolveTeacherBot, TEACHER_BOT_ERROR } = require('../utils/teacherBot');
 const { personHasScheduleOn, hasScheduleOn } = require('../utils/scheduleGate');
 const { ensureAbsenceWarnings, monthKeyOfDate } = require('../utils/absenceWarnings');
 const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
@@ -400,13 +401,17 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         const tgSettings = tgSettingsOf(user);
         const schoolName = pick(user, 'schoolname', 'schoolName') || '';
 
-        // QAT'IY AJRATISH: xodimlar FAQAT xodimlar boti (fallback yo'q),
-        // o'qituvchi/o'quvchi FAQAT Guruhlar panelidagi bot.
+        // QAT'IY AJRATISH: xodimlar FAQAT xodimlar boti, o'qituvchilar
+        // FAQAT o'qituvchilar boti, o'quvchilar FAQAT guruh boti.
         let botToken, channelId;
         if (lockType === 'staff') {
             const staffBot = resolveStaffBot(user);
             if (!staffBot) return res.status(400).json({ success: false, message: STAFF_BOT_ERROR, action: 'setup_staff_telegram' });
             botToken = staffBot.token; channelId = staffBot.channelId;
+        } else if (lockType === 'teachers') {
+            const teacherBot = resolveTeacherBot(user);
+            if (!teacherBot) return res.status(400).json({ success: false, message: TEACHER_BOT_ERROR, action: 'setup_teacher_telegram' });
+            botToken = teacherBot.token; channelId = teacherBot.channelId;
         } else {
             const groupBot = await resolveGroupBot(supabase, userId);
             if (!groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
@@ -618,11 +623,15 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
         const user = (allUsers || []).find(u => String(rowId(u)) === String(userId));
-        // QAT'IY AJRATISH: xodim xabarini faqat xodimlar boti o'chiradi.
+        // QAT'IY AJRATISH: xodim xabarini xodimlar boti, o'qituvchi
+        // xabarini o'qituvchilar boti, o'quvchi xabarini guruh boti o'chiradi.
         let botToken = null;
         if (lockType === 'staff') {
             const staffBot = resolveStaffBot(user);
             botToken = staffBot ? staffBot.token : null;
+        } else if (lockType === 'teachers') {
+            const teacherBot = resolveTeacherBot(user);
+            botToken = teacherBot ? teacherBot.token : null;
         } else {
             const groupBot = (groupId ? await resolveGroupBot(supabase, userId, { groupId }) : null) || await resolveGroupBot(supabase, userId);
             botToken = groupBot ? groupBot.token : null;
