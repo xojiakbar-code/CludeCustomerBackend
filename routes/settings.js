@@ -20,6 +20,23 @@ function pick(obj, ...names) {
     return undefined;
 }
 
+// Webhook base URL: BASE_URL env noto'g'ri/bo'sh bo'lsa Telegramga
+// axlat URL yubormaymiz ("invalid webhook URL" xatosi shundan edi),
+// load-balancer manziliga qaytamiz (boshqa route'lardagi pattern).
+const DEFAULT_WEBHOOK_BASE = 'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev';
+function webhookBaseUrl() {
+    const raw = String(process.env.BASE_URL || '').trim().replace(/\/+$/, '');
+    if (!raw) return DEFAULT_WEBHOOK_BASE;
+    try {
+        const u = new URL(raw);
+        if (u.protocol !== 'https:' || !u.hostname.includes('.')) throw new Error('bad base url');
+        return raw;
+    } catch (e) {
+        console.warn('⚠ BASE_URL noto\'g\'ri, webhook uchun standart manzil ishlatiladi');
+        return DEFAULT_WEBHOOK_BASE;
+    }
+}
+
 // Bitta adminni topish + telegramSettings ni olish (har ikkala yozilishida ham)
 async function getAdminSettings(userId) {
     const { data } = await supabase.from('admincustomers').select('*').eq('id', String(userId)).maybeSingle();
@@ -104,7 +121,7 @@ async function getAdminSettings(userId) {
                 });
             }
 
-            const baseUrl = process.env.BASE_URL || 'https://cludecustomerbackend.onrender.com';
+            const baseUrl = webhookBaseUrl();
             const webhookResult = await telegramBot.setupWebhookForBot(token, baseUrl);
 
             // ❗ TUZATILDI: telegramSettings — bitta object, eskisini olib yangilaymiz
@@ -181,6 +198,321 @@ async function getAdminSettings(userId) {
             res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
         }
     });
+});
+
+// ============================================================
+// ASOSIY TELEGRAM BOT (/api/settings/telegram*)
+// Sozlamalar sahifasidagi "Telegram Bot" bo'limi.
+// Saqlash joyi — o'sha telegramsettings JSON ichidagi asosiy
+// kalitlar (botToken/channelId/...): davomat (attendances.js),
+// teacher-panel va webhook ham aynan shularni o'qiydi,
+// shuning uchun bitta haqiqat manbai saqlanadi.
+// Token hech qachon frontendga to'liq qaytarilmaydi (maskalangan).
+// ============================================================
+
+const MAIN_TG_KEYS = ['botToken', 'botTokenHash', 'channelId', 'botUsername', 'botName',
+    'botId', 'channelTitle', 'verified', 'enabled', 'webhookUrl', 'webhookSetAt'];
+const BOT_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{20,}$/;
+
+function mainSettingsView(s) {
+    const encToken = pick(s, 'botToken', 'bottoken') || '';
+    let maskedToken = '';
+    if (encToken) {
+        const decrypted = decryptToken(encToken);
+        maskedToken = decrypted ? maskToken(decrypted) : '••••••••••';
+    }
+    return {
+        botToken: maskedToken,
+        botTokenSet: !!encToken,
+        channelId: pick(s, 'channelId', 'channelid') || '',
+        botUsername: s.botUsername || '',
+        botName: s.botName || '',
+        channelTitle: s.channelTitle || '',
+        verified: s.verified === true,
+        enabled: s.enabled !== false
+    };
+}
+
+async function saveMainSettings(userId, s, patch) {
+    const newSettings = { ...s, ...patch };
+    const { error } = await supabase
+        .from('admincustomers')
+        .update({ telegramsettings: newSettings, updatedat: new Date().toISOString() })
+        .eq('id', String(userId));
+    if (error) throw new Error(error.message);
+    return newSettings;
+}
+
+// getMe: token aniq rad etilganini (401) tarmoq xatosidan ajratamiz
+async function verifyTokenDetailed(token) {
+    const b = telegramBot.getBot(token);
+    if (!b) return { ok: false, definitive: true, error: 'Bot yaratilmadi (token formati noto\'g\'ri)' };
+    try {
+        const me = await b.getMe();
+        return { ok: true, botId: me.id, botUsername: me.username, botName: me.first_name };
+    } catch (error) {
+        const code = error?.response?.body?.error_code;
+        if (code === 401 || code === 404) {
+            return { ok: false, definitive: true, error: 'Bot token noto\'g\'ri (Telegram rad etdi). @BotFather dan olingan tokenni tekshiring.' };
+        }
+        return { ok: false, definitive: false, error: 'Telegram serveriga ulanib bo\'lmadi, token tekshirilmadi. Internet/server holatini tekshirib, qayta urinib ko\'ring.' };
+    }
+}
+
+// GET /api/settings/telegram
+router.get('/telegram', authAdminCustomer, async (req, res) => {
+    try {
+        const { admin, s } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+        res.json({ success: true, settings: mainSettingsView(s) });
+    } catch (error) {
+        console.error('❌ GET telegram xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// PUT /api/settings/telegram  { botToken?, channelId, enabled? }
+router.put('/telegram', authAdminCustomer, async (req, res) => {
+    try {
+        const body = req.body || {};
+        const { admin, s } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+
+        const channel = String(body.channelId || '').trim();
+        if (!channel) return res.status(400).json({ success: false, message: 'Kanal ID majburiy!' });
+        if (!/^-?\d+$/.test(channel)) {
+            return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan iborat bo\'lsin! Misol: -1001234567890' });
+        }
+
+        // Yangi token kelmasa (yoki maskalangan bo'lsa) — saqlangani ishlatiladi
+        let token = String(body.botToken || '').trim();
+        const isNewToken = !!token && !token.includes('...');
+        if (isNewToken && !BOT_TOKEN_RE.test(token)) {
+            return res.status(400).json({ success: false, message: 'Bot token formati noto\'g\'ri! Misol: 123456789:ABCdefGHIjklMNOpqrsTUVwxyz' });
+        }
+        if (!isNewToken) {
+            const saved = pick(s, 'botToken', 'bottoken');
+            token = saved ? (decryptToken(saved) || '') : '';
+        }
+        if (!token) return res.status(400).json({ success: false, message: 'Bot Token majburiy!' });
+
+        const verify = await verifyTokenDetailed(token);
+        if (!verify.ok && verify.definitive) {
+            // Aniqlangan noto'g'ri token saqlanmaydi
+            return res.status(400).json({ success: false, message: verify.error });
+        }
+
+        let verified = false;
+        let channelTitle = s.channelTitle || '';
+        let warning = '';
+        if (verify.ok) {
+            const adminCheck = await telegramBot.checkBotIsAdmin(token, channel);
+            if (adminCheck.success) {
+                verified = true;
+                channelTitle = adminCheck.channelTitle || channelTitle;
+            } else {
+                warning = adminCheck.error || 'Bot kanalda admin ekanligini tekshirib bo\'lmadi.';
+            }
+        } else {
+            warning = verify.error;
+        }
+
+        const patch = {
+            botToken: encryptToken(token),
+            botTokenHash: hashToken(token),
+            channelId: channel,
+            verified,
+            enabled: body.enabled !== false,
+            channelTitle
+        };
+        if (verify.ok) {
+            patch.botUsername = verify.botUsername;
+            patch.botName = verify.botName;
+            patch.botId = verify.botId;
+        }
+        const newSettings = await saveMainSettings(req.userId, s, patch);
+
+        res.json({
+            success: true,
+            verified,
+            message: verified ? '✅ Sozlamalar saqlandi va kanal tekshirildi!' : warning,
+            verification: {
+                botUsername: newSettings.botUsername || '',
+                channelTitle: newSettings.channelTitle || ''
+            },
+            settings: mainSettingsView(newSettings)
+        });
+    } catch (error) {
+        console.error('❌ PUT telegram xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
+// DELETE /api/settings/telegram — faqat asosiy bot kalitlari o'chadi,
+// teacher/staff bot sozlamalariga tegilmaydi
+router.delete('/telegram', authAdminCustomer, async (req, res) => {
+    try {
+        const { admin, s: oldS } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+        const s = { ...oldS };
+
+        const encToken = pick(s, 'botToken', 'bottoken');
+        if (encToken) {
+            try {
+                const decrypted = decryptToken(encToken);
+                if (decrypted) await telegramBot.deleteWebhook(decrypted);
+            } catch (e) {}
+        }
+        MAIN_TG_KEYS.forEach((k) => { delete s[k]; });
+        delete s.bottoken; delete s.channelid;
+
+        const { error } = await supabase
+            .from('admincustomers')
+            .update({ telegramsettings: s, updatedat: new Date().toISOString() })
+            .eq('id', String(req.userId));
+        if (error) throw new Error(error.message);
+
+        res.json({ success: true, message: '✅ Sozlamalar o\'chirildi!' });
+    } catch (error) {
+        console.error('❌ DELETE telegram xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
+// POST /api/settings/telegram/test — test xabar FAQAT adminning o'zi
+// sozlagan kanalga ketadi; body dagi chatId e'tiborga olinmaydi
+router.post('/telegram/test', authAdminCustomer, async (req, res) => {
+    try {
+        const { admin, s } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+
+        const encToken = pick(s, 'botToken', 'bottoken');
+        const token = encToken ? decryptToken(encToken) : '';
+        const lockType = String(req.body?.lockType || 'students');
+        const channelByType = {
+            students: pick(s, 'studentsChannelId', 'studentschannelid'),
+            teachers: pick(s, 'teacherChannelId', 'teacherchannelid'),
+            staff: pick(s, 'staffChannelId', 'staffchannelid')
+        };
+        const channelId = channelByType[lockType] || pick(s, 'channelId', 'channelid') || '';
+
+        if (!token || !channelId) {
+            return res.status(400).json({
+                success: false,
+                message: 'Telegram bot sozlanmagan. Avval Bot Token va Kanal ID ni kiritib saqlang.'
+            });
+        }
+
+        const schoolName = pick(admin, 'schoolname', 'schoolName') || '';
+        const result = await telegramBot.sendTestMessage(token, channelId, schoolName);
+        if (!result.success) {
+            return res.status(400).json({
+                success: false,
+                message: 'Test xabar yuborilmadi: ' + (result.error || 'noma\'lum xato') +
+                    '. Bot kanalda admin ekanligini tekshiring.'
+            });
+        }
+
+        if (s.verified !== true) {
+            try { await saveMainSettings(req.userId, s, { verified: true }); } catch (e) {}
+        }
+        res.json({ success: true, message: '✅ Test xabar yuborildi!' });
+    } catch (error) {
+        console.error('❌ POST telegram/test xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
+// POST /api/settings/telegram/setup-webhook
+router.post('/telegram/setup-webhook', authAdminCustomer, async (req, res) => {
+    try {
+        const { admin, s } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+
+        const encToken = pick(s, 'botToken', 'bottoken');
+        const token = encToken ? decryptToken(encToken) : '';
+        if (!token) {
+            return res.status(400).json({
+                success: false,
+                message: 'Avval Bot Token va Kanal ID ni kiritib saqlang, keyin webhook o\'rnating.'
+            });
+        }
+
+        const baseUrl = webhookBaseUrl();
+        const result = await telegramBot.setupWebhookForBot(token, baseUrl);
+        if (!result.success) {
+            return res.status(400).json({
+                success: false,
+                message: 'Webhook o\'rnatilmadi: ' + (result.error || 'noma\'lum xato')
+            });
+        }
+
+        // Webhook URL ichida token bor — uni saqlamaymiz ham, qaytarmaymiz ham
+        try {
+            await saveMainSettings(req.userId, s, {
+                webhookSetAt: new Date().toISOString(),
+                webhookBaseUrl: baseUrl
+            });
+        } catch (e) {}
+
+        res.json({ success: true, message: '✅ Webhook muvaffaqiyatli o\'rnatildi!' });
+    } catch (error) {
+        console.error('❌ POST telegram/setup-webhook xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
+// GET /api/settings/telegram/users — shu adminning ulangan telegram foydalanuvchilari
+router.get('/telegram/users', authAdminCustomer, async (req, res) => {
+    try {
+        const { data, error } = await supabase
+            .from('telegramusers')
+            .select('*')
+            .eq('admincustomerid', String(req.userId))
+            .limit(1000);
+        if (error) throw new Error(error.message);
+
+        const users = (data || [])
+            .filter(u => pick(u, 'isactive', 'isActive') === true || pick(u, 'isactive', 'isActive') === 1)
+            .map(u => {
+                const fullName = pick(u, 'fullname', 'fullName') || '';
+                return {
+                    _id: String(pick(u, 'id', '_id')),
+                    linkedEntityType: pick(u, 'usertype', 'userType') || '',
+                    entityName: fullName,
+                    firstName: fullName.split(' ')[0] || '',
+                    phone: u.phone || '',
+                    telegramUsername: pick(u, 'telegramusername', 'telegramUsername', 'username') || '',
+                    createdAt: pick(u, 'createdat', 'createdAt') || null
+                };
+            });
+        res.json({ success: true, data: users });
+    } catch (error) {
+        console.error('❌ GET telegram/users xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
+// DELETE /api/settings/telegram/users/:id — faqat o'z adminiga tegishli yozuv
+router.delete('/telegram/users/:id', authAdminCustomer, async (req, res) => {
+    try {
+        const id = String(req.params.id || '');
+        const { data: row, error: findError } = await supabase
+            .from('telegramusers')
+            .select('*')
+            .eq('id', id)
+            .maybeSingle();
+        if (findError) throw new Error(findError.message);
+        if (!row || String(pick(row, 'admincustomerid', 'adminCustomerId')) !== String(req.userId)) {
+            return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+        }
+        const { error } = await supabase.from('telegramusers').delete().eq('id', id);
+        if (error) throw new Error(error.message);
+        res.json({ success: true, message: '✅ Ulanish uzildi!' });
+    } catch (error) {
+        console.error('❌ DELETE telegram/users xatosi:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
 });
 
 module.exports = router;

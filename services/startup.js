@@ -20,7 +20,16 @@ async function restoreGroupWebhooks() {
 
         console.log(`🔄 ${filtered.length} ta guruh webhook tiklanmoqda...`);
 
-        const baseUrl = process.env.BASE_URL || 'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev';
+        // BASE_URL noto'g'ri bo'lsa Telegram "invalid webhook URL" beradi —
+        // tekshirib, kerak bo'lsa standart load-balancer manziliga qaytamiz
+        let baseUrl = String(process.env.BASE_URL || '').trim().replace(/\/+$/, '');
+        try {
+            const u = new URL(baseUrl);
+            if (u.protocol !== 'https:' || !u.hostname.includes('.')) throw new Error('bad base url');
+        } catch (e) {
+            if (baseUrl) console.warn('⚠ BASE_URL noto\'g\'ri, webhook uchun standart manzil ishlatiladi');
+            baseUrl = 'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev';
+        }
 
         for (const group of filtered) {
             try {
