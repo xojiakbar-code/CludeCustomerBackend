@@ -14,6 +14,11 @@ const SCHEDULE_TAG_REGEX = /\s*\[__SCHEDULED__:([^\]]+)\]/g;
 
 let schedulerInterval = null;
 let isProcessing = false;
+// So'rov orqali chaqirilganda (filterUserId bilan) bir foydalanuvchi uchun
+// 60 soniyada bir martadan ko'p ishlamaydi — interval baribir tekshirib turadi,
+// aks holda har ro'yxat ochilishi butun jadvallarni yuklab sahifani sekinlashtiradi.
+const lastRunByUser = new Map();
+const USER_RUN_THROTTLE_MS = 60 * 1000;
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -242,6 +247,11 @@ async function createSchedulerNotification({ userId, title, message, type }) {
 
 async function processDueScheduledPayments(filterUserId = null) {
     if (isProcessing) return { executed: 0, skipped: true };
+    if (filterUserId) {
+        const last = lastRunByUser.get(String(filterUserId)) || 0;
+        if (Date.now() - last < USER_RUN_THROTTLE_MS) return { executed: 0, skipped: true };
+        lastRunByUser.set(String(filterUserId), Date.now());
+    }
     isProcessing = true;
 
     let executedCount = 0;
