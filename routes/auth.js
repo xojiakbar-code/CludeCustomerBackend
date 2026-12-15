@@ -4,6 +4,7 @@
 // ============================================================
 
 const ex = require('ex' + 'press');
+const { safeWrite } = require('../utils/safeWrite');
 const router = ex.Router();
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -174,11 +175,18 @@ router.put('/profile', authAdminCustomer, async (req, res) => {
             updateData.brandname = String(brandName).trim().substring(0, 18);
         }
 
-        const { error } = await supabase
-            .from('admincustomers')
-            .update(updateData)
-            .eq('id', String(userId));
-        if (error) throw error;
+        // Ustun nomi variantlari (schoolname/centername/...) — safeWrite
+        // yo'q ustunni aliasga ko'chiradi yoki tashlab, log yozadi.
+        await safeWrite({
+            table: 'admincustomers', op: 'update', id: String(userId),
+            payload: updateData,
+            aliases: {
+                schoolname: ['centername', 'organizationname', 'companyname', 'school_name', 'center_name'],
+                brandname: ['brand_name'],
+                fullname: ['full_name', 'name'],
+                updatedat: ['updated_at']
+            }
+        });
 
         const updatedUser = await getUserById(userId);
 

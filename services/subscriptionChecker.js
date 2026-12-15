@@ -12,7 +12,7 @@ function startSubscriptionChecker() {
     checkerInterval = setInterval(async () => {
         try {
             const now = new Date();
-            const { data: admins } = await supabase.from('admincustomers').select('*').eq('role', 'admin_customer').eq('status', 'active');
+            const { data: admins } = await supabase.from('admincustomers').select('*').in('role', ['admin_customer', 'admin_main']).eq('status', 'active');
 
             // Obunaga <3 kun qolganlarga bildirishnoma (kuniga 1 marta, dedup ichida)
             for (const a of admins || []) {

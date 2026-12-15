@@ -32,10 +32,16 @@ router.get('/', authAdminCustomer, async (req, res) => {
 
         // ❗ TUZATILDI: SQL da isActive / expiresAt / createdAt so'ralmaydi
         // Hamma qatorni olib, filtrni JS da qilamiz — ustun nomi xato bo'lsa ham 500 chiqmaydi
-        const { data, error } = await supabase
+        let { data, error } = await supabase
             .from('notifications')
             .select('*')
-            .limit(200);
+            .order('createdat', { ascending: false })
+            .limit(500);
+        if (error) {
+            // createdat ustuni boshqacha nomlangan bo'lsa tartibsiz olamiz
+            console.warn('⚠️ Notifications order xatosi, tartibsiz olinadi:', error.message);
+            ({ data, error } = await supabase.from('notifications').select('*').limit(500));
+        }
         if (error) throw error;
 
         // Eski DB dagi $or ni JS da qilamiz:
@@ -72,6 +78,9 @@ router.get('/', authAdminCustomer, async (req, res) => {
             _id: String(pick(n, 'id', '_id')),
             recipientId: pick(n, 'recipientid', 'recipientId', 'recipient_id') ? String(pick(n, 'recipientid', 'recipientId', 'recipient_id')) : null,
             sentBy: pick(n, 'sentby', 'sentBy', 'sent_by') ? String(pick(n, 'sentby', 'sentBy', 'sent_by')) : null,
+            recipientRole: pick(n, 'recipientrole', 'recipientRole', 'recipient_role') || null,
+            createdAt: pick(n, 'createdat', 'createdAt', 'created_at') || null,
+            expiresAt: pick(n, 'expiresat', 'expiresAt', 'expires_at') || null,
             isActive: pick(n, 'isactive', 'isActive', 'is_active') ?? true,
             isRead: pick(n, 'isread', 'isRead', 'is_read') ?? false,
             is_read: pick(n, 'isread', 'isRead', 'is_read') ?? false

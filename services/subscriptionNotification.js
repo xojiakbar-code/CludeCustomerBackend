@@ -37,7 +37,7 @@ async function ensureSubscriptionNotification(user) {
         if (!user) return { created: false, reason: 'no-user' };
         const userId = String(pick(user, 'id', '_id') || '');
         if (!userId) return { created: false, reason: 'no-id' };
-        if (user.role === 'admin_main') return { created: false, reason: 'admin-main' };
+        // admin_main ham obunasi tugayotgan bo'lsa xabar oladi (rol bo'yicha o'tkazib yubormaymiz)
 
         const sub = user.subscription || {};
         const endRaw = pick(sub, 'endDate', 'enddate', 'end_date');
@@ -53,22 +53,31 @@ async function ensureSubscriptionNotification(user) {
 
         const last = lastCheckByUser.get(userId) || 0;
         if (now.getTime() - last < CHECK_THROTTLE_MS) return { created: false, reason: 'throttled' };
-        lastCheckByUser.set(userId, now.getTime());
+        // Throttle faqat muvaffaqiyatda (yaratildi / allaqachon bor) yoziladi —
+        // xato bo'lsa keyingi chaqiruv darhol qayta urinadi.
 
         // Dedup: bugun (Toshkent) shu turdagi xabar allaqachon bormi?
         const dayStart = tashkentDayStart(now).toISOString();
-        const { data: existing } = await supabase
+        let { data: existing, error: dedupError } = await supabase
             .from('notifications')
             .select('*')
-            .limit(200);
+            .order('createdat', { ascending: false })
+            .limit(500);
+        if (dedupError) {
+            console.warn('⚠️ Obuna dedup order xatosi:', dedupError.message);
+            ({ data: existing, error: dedupError } = await supabase.from('notifications').select('*').limit(500));
+        }
+        if (dedupError) console.warn('⚠️ Obuna dedup so\'rovi xatosi:', dedupError.message);
         const already = (existing || []).some(n => {
             const r = pick(n, 'recipientid', 'recipientId', 'recipient_id');
             if (r == null || String(r) !== userId) return false;
-            if (pick(n, 'type') !== 'subscription_expiry') return false;
+            const t = pick(n, 'type');
+            const title0 = String(pick(n, 'title') || '');
+            if (t !== 'subscription_expiry' && !title0.includes('Obuna')) return false;
             const created = pick(n, 'createdat', 'createdAt', 'created_at');
             return created && new Date(created) >= new Date(dayStart);
         });
-        if (already) return { created: false, reason: 'already-today' };
+        if (already) { lastCheckByUser.set(userId, now.getTime()); return { created: false, reason: 'already-today' }; }
 
         const expired = msLeft <= 0;
         const daysLeft = Math.floor(msLeft / DAY_MS);
@@ -82,7 +91,19 @@ async function ensureSubscriptionNotification(user) {
             ? 'Obuna muddati tugagan. Uzaytirish uchun Sozlamalarga kiring yoki qo\'llab-quvvatlash bilan bog\'laning.'
             : `Obuna tugashiga ${leftText} qoldi. Uzaytirish uchun Sozlamalarga kiring.`;
 
-        await safeWrite({
+        const payload = {
+            id: crypto.randomUUID(),
+            recipientid: userId,
+            recipientrole: user.role || 'admin_customer',
+            title,
+            message,
+            type: 'subscription_expiry',
+            isread: false,
+            isactive: true,
+            createdat: now.toISOString(),
+            expiresat: new Date(now.getTime() + 30 * DAY_MS).toISOString()
+        };
+        const writeOpts = {
             table: 'notifications',
             op: 'insert',
             required: ['recipientid', 'title', 'message'],
@@ -93,24 +114,23 @@ async function ensureSubscriptionNotification(user) {
                 isactive: ['isActive', 'is_active'],
                 createdat: ['createdAt', 'created_at'],
                 expiresat: ['expiresAt', 'expires_at']
-            },
-            payload: {
-                id: crypto.randomUUID(),
-                recipientid: userId,
-                recipientrole: user.role || 'admin_customer',
-                title,
-                message,
-                type: 'subscription_expiry',
-                isread: false,
-                isactive: true,
-                createdat: now.toISOString(),
-                expiresat: new Date(now.getTime() + 30 * DAY_MS).toISOString()
             }
-        });
+        };
+        try {
+            await safeWrite({ ...writeOpts, payload });
+        } catch (insertError) {
+            // type ustunida check constraint bo'lishi mumkin
+            // ('subscription_expiry' ruxsat etilgan qiymatlar ichida bo'lmasa) —
+            // mavjud kod ishlatadigan 'warning' bilan qayta urinamiz.
+            console.warn('⚠️ Obuna bildirishnomasi insert xatosi (' + (insertError.code || '') + '): ' + insertError.message + ' — type=warning bilan qayta urinish');
+            await safeWrite({ ...writeOpts, payload: { ...payload, id: crypto.randomUUID(), type: 'warning' } });
+        }
+        lastCheckByUser.set(userId, now.getTime());
+        console.log('🔔 Obuna bildirishnomasi yaratildi:', userId, expired ? '(tugagan)' : `(${daysLeft} kun qoldi)`);
 
         return { created: true, expired, daysLeft };
     } catch (error) {
-        console.warn('⚠️ Obuna bildirishnomasi yozishda xato:', error.message);
+        console.warn('⚠️ Obuna bildirishnomasi yozishda xato (' + (error.code || '') + '):', error.message, error.details || '');
         return { created: false, reason: 'error', error: error.message };
     }
 }
