@@ -237,7 +237,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
     } catch (error) {
         console.error('❌ Teacher/Staff send xatosi:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
     }
 });
 
@@ -332,7 +332,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
     } catch (error) {
         console.error('❌ Teacher/Staff unlock xatosi:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message, error: error.message });
     }
 });
 

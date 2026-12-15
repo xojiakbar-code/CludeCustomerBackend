@@ -12,6 +12,16 @@ const telegramBot = require('../telegram-bot');
 const { maskToken } = require('../config/crypto');
 const { encryptToken, decryptToken, hashToken } = require('../utils/tokenHelpers');
 
+
+// Kanal ID: -100... raqam yoki @username (t.me/username ham) — Bot API chat_id ikkalasini ham qabul qiladi
+function normalizeChannelId(v) {
+    let s = String(v || '').trim().replace(/^https?:\/\/(t\.me|telegram\.me)\//i, '').replace(/\/$/, '');
+    if (!s) return '';
+    if (/^-?\d+$/.test(s)) return s;
+    s = s.replace(/^@/, '');
+    return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(s) ? '@' + s : null;
+}
+
 function pick(obj, ...names) {
     if (!obj) return undefined;
     for (const n of names) {
@@ -100,14 +110,14 @@ async function getAdminSettings(userId) {
             let token = String(body.botToken || '').trim();
             if (!token && s[K('BotToken')]) token = decryptToken(s[K('BotToken')]) || '';
 
-            const channel = String(body.channelId || '').trim();
+            const channel = normalizeChannelId(body.channelId);
             const pass = String(body.botPassword || '').trim();
 
             if (!token) {
                 return res.status(400).json({ success: false, message: 'Bot Token majburiy!' });
             }
-            if (channel && !/^-?\d+$/.test(channel)) {
-                return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan iborat!' });
+            if (body.channelId && !channel) {
+                return res.status(400).json({ success: false, message: 'Kanal ID noto\'g\'ri format! Misol: -1001234567890 yoki @kanal_nomi' });
             }
             if (pass && pass.length < 4) {
                 return res.status(400).json({ success: false, message: 'Parol kamida 4 ta belgidan iborat bo\'lsin!' });
@@ -298,9 +308,9 @@ router.put('/telegram', authAdminCustomer, async (req, res) => {
         if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
 
         // Kanal ID ixtiyoriy: bo'sh/missing bo'lsa token-only saqlanadi
-        const channel = String(body.channelId || '').trim();
-        if (channel && !/^-?\d+$/.test(channel)) {
-            return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan iborat bo\'lsin! Misol: -1001234567890' });
+        const channel = normalizeChannelId(body.channelId);
+        if (body.channelId && !channel) {
+            return res.status(400).json({ success: false, message: 'Kanal ID noto\'g\'ri format! Misol: -1001234567890 yoki @kanal_nomi' });
         }
 
         // Yangi token kelmasa (yoki maskalangan bo'lsa) — saqlangani ishlatiladi

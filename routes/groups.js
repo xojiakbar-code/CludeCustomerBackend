@@ -18,6 +18,16 @@ const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync')
 const { getTashkentDateStr } = require('../utils/timeHelpers');
 const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, safeLockInsert, attStatusField, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
+
+// Kanal ID: -100... raqam yoki @username (t.me/username ham) — Bot API chat_id ikkalasini ham qabul qiladi
+function normalizeChannelId(v) {
+    let s = String(v || '').trim().replace(/^https?:\/\/(t\.me|telegram\.me)\//i, '').replace(/\/$/, '');
+    if (!s) return '';
+    if (/^-?\d+$/.test(s)) return s;
+    s = s.replace(/^@/, '');
+    return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(s) ? '@' + s : null;
+}
+
 const STRIPPABLE_OPTIONAL_COLS = new Set([
     'type', 'subject', 'description', 'avatar', 'password', 'teachername'
 ]);// Supabase da students.groupids va groups.students - jsonb array.
@@ -746,7 +756,8 @@ router.post('/:id/telegram/verify', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { botToken, channelId } = req.body;
+        const { botToken } = req.body;
+        const channelId = normalizeChannelId(req.body.channelId);
 
         if (!id) {
             return res.status(400).json({ success: false, message: 'ID xato!' });
@@ -809,13 +820,14 @@ router.post('/:id/telegram/save', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { botToken, channelId, groupId, chatType } = req.body;
+        const { botToken, groupId, chatType } = req.body;
+        const channelId = normalizeChannelId(req.body.channelId);
 
         if (!id) {
             return res.status(400).json({ success: false, message: 'ID xato!' });
         }
 
-        const targetChannelId = channelId ? String(channelId).trim() : '';
+        const targetChannelId = channelId || '';
         const targetGroupId = groupId ? String(groupId).trim() : '';
 
         if (!botToken || (!targetChannelId && !targetGroupId)) {
