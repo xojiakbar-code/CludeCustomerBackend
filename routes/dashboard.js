@@ -104,71 +104,44 @@ async function getStudentStats(userId) {
 }
 
 // Bugungi davomat statistikasi (Toshkent vaqti bo'yicha)
+// Eslatma: attendances jadvalida 'type' va/yoki admin ustuni bo'lmasligi
+// mumkin (yozishda tashlab ketiladi) — shuning uchun qatorlar sana
+// bo'yicha olinib, tegishlilik admin ustuni YOKI entity (o'qituvchi/
+// o'quvchi/xodim shu adminga tegishli) orqali JS da aniqlanadi.
 async function getTodayAttendanceStats(userId, today) {
     const attendanceMap = {};
-    const cols = getColsOrder('attendances');
     const uid = String(userId);
-    let attList = [];
-    let querySucceeded = false;
+    const tomorrow = new Date(new Date(today + 'T00:00:00Z').getTime() + 86400000)
+        .toISOString().split('T')[0];
 
-    for (const col of cols) {
-        try {
-            // 'attendance' ustuni jadvalda yo'q (holat 'status'da) —
-            // aniq ustun so'rash 42703 beradi, shuning uchun '*'
-            const { data, error } = await supabase
-                .from('attendances')
-                .select('*')
-                .gte('date', today)
-                .lt('date', new Date(new Date(today + 'T00:00:00Z').getTime() + 86400000).toISOString().split('T')[0])
-                .eq(col, uid)
-                .in('type', ['teacher', 'student', 'staff']);
+    const [attRes, teachersRes, studentsRes, staffRes] = await Promise.all([
+        supabase.from('attendances').select('*')
+            .gte('date', today).lt('date', tomorrow).limit(5000),
+        supabase.from('teachers').select('*').limit(5000),
+        supabase.from('students').select('*').limit(5000),
+        supabase.from('staff').select('*').limit(5000)
+    ]);
 
-            if (!error) {
-                resolvedAdminColCache['attendances'] = col;
-                attList = data || [];
-                querySucceeded = true;
-                break;
-            }
+    const adminOf = r => r.admincustomerid ?? r.adminCustomerId ?? r.admin_id ?? r.admincustomer_id;
+    const myIds = new Set();
+    [teachersRes.data, studentsRes.data, staffRes.data].forEach(list => {
+        (list || []).forEach(r => {
+            if (String(adminOf(r)) === uid) myIds.add(String(r.id || r._id));
+        });
+    });
 
-            if (error.code === '42703') {
-                if (resolvedAdminColCache['attendances'] === col) {
-                    delete resolvedAdminColCache['attendances'];
-                }
-                continue;
-            }
-
-            console.log(`Attendance (${col}) error:`, error.message);
-            break;
-        } catch (e) {
-            // Keyingi variant
-        }
-    }
-
-    // Faqat hech qaysi ustun ishlamagan bo'lsagina fallback qilamiz
-    if (!querySucceeded) {
-        try {
-            const { data } = await supabase
-                .from('attendances')
-                .select('*')
-                .eq('date', today)
-                .limit(500);
-
-            attList = (data || []).filter(a => {
-                const d = a.date || a.createdat || '';
-                const dStr = String(d).split('T')[0];
-                const adminVal = a.admincustomerid ?? a.adminCustomerId ?? a.admin_id ?? a.admincustomer_id ?? '';
-                const t = a.type || '';
-                return dStr === today && String(adminVal) === uid && ['teacher', 'student', 'staff'].includes(t);
-            });
-        } catch (e) {
-            console.log('Attendance fallback error:', e.message);
-        }
-    }
+    const attList = (attRes.data || []).filter(a => {
+        const av = adminOf(a);
+        if (av != null && String(av) !== '') return String(av) === uid;
+        const entityId = a.studentid ?? a.studentId ?? a.staffid ?? a.staffId
+            ?? a.teacherid ?? a.teacherId;
+        return entityId != null && myIds.has(String(entityId));
+    });
 
     primeAttendanceStatusColumn(attList);
-    (attList || []).forEach(s => {
-        const key = attStatusOf(s) || 'present';
-        attendanceMap[key] = (attendanceMap[key] || 0) + 1;
+    attList.forEach(s => {
+        const key = attStatusOf(s);
+        if (key) attendanceMap[key] = (attendanceMap[key] || 0) + 1;
     });
 
     return {

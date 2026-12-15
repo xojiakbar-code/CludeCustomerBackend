@@ -94,6 +94,18 @@ function attStatusOf(row) {
     return null;
 }
 
+// Davomat turi: 'type' ustuni jadvalda bo'lmasa yozishda tashlab
+// ketiladi — tur entity ID ustunlaridan xulosa qilinadi.
+// (student qatorida teacherid ham bo'ladi, shuning uchun tartib muhim)
+function attTypeOf(row) {
+    if (!row) return null;
+    if (row.type) return row.type;
+    if (row.studentid || row.studentId || row.student_id) return 'student';
+    if (row.staffid || row.staffId || row.staff_id) return 'staff';
+    if (row.teacherid || row.teacherId || row.teacher_id) return 'teacher';
+    return null;
+}
+
 // Frontend/API javobi uchun qatorga 'attendance' va 'status'
 // maydonlarini bir xilda qo'yish (frontend ikkalasini ham o'qiydi).
 function normalizeAttendanceRow(row) {
@@ -103,6 +115,8 @@ function normalizeAttendanceRow(row) {
         row.attendance = status;
         row.status = status;
     }
+    const type = attTypeOf(row);
+    if (type) row.type = type;
     return row;
 }
 
@@ -281,6 +295,7 @@ module.exports = {
     attStatusKey,
     attStatusField,
     attStatusOf,
+    attTypeOf,
     normalizeAttendanceRow,
     primeAttendanceStatusColumn,
     attendanceAliases,

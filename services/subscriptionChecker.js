@@ -3,6 +3,7 @@
 // ============================================================
 
 const { supabase } = require('../config/supabase');
+const { ensureSubscriptionNotification } = require('./subscriptionNotification');
 
 let checkerInterval = null;
 
@@ -12,6 +13,11 @@ function startSubscriptionChecker() {
         try {
             const now = new Date();
             const { data: admins } = await supabase.from('admincustomers').select('*').eq('role', 'admin_customer').eq('status', 'active');
+
+            // Obunaga <3 kun qolganlarga bildirishnoma (kuniga 1 marta, dedup ichida)
+            for (const a of admins || []) {
+                await ensureSubscriptionNotification(a);
+            }
 
             const expiredAdmins = (admins || []).filter(a => {
                 const sub = a.subscription || {};
@@ -27,8 +33,8 @@ function startSubscriptionChecker() {
                     await supabase.from('admincustomers').update({
                         status: 'inactive',
                         subscription: newSub,
-                        updatedAt: now.toISOString()
-                    }).eq('_id', a._id);
+                        updatedat: now.toISOString()
+                    }).eq('id', a.id || a._id);
                 }
                 console.log(`⏱ ${expiredAdmins.length} ta obuna tugagan`);
             }

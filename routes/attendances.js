@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
-const { safeAttendanceInsert, safeAttendanceUpdate, safeLockInsert, attStatusField, attStatusOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { safeAttendanceInsert, safeAttendanceUpdate, safeLockInsert, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 // ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
@@ -82,14 +82,23 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const staffMap = {};
         staff.forEach(s => { staffMap[String(rowId(s))] = pick(s, 'fullname', 'fullName') || ''; });
 
-        let attendances = allAttRows.filter(a => String(adminVal(a)) === String(userId));
+        // admin ustuni jadvalda bo'lmasa qator admin'siz yoziladi —
+        // unda entity (o'qituvchi/o'quvchi/xodim) shu adminga tegishli
+        // bo'lsa qator ham shu adminniki hisoblanadi
+        let attendances = allAttRows.filter(a => {
+            const av = adminVal(a);
+            if (av != null && String(av) !== '') return String(av) === String(userId);
+            return teacherIds.includes(String(teacherIdOf(a)))
+                || studentIds.includes(String(studentIdOf(a)))
+                || staffIds.includes(String(staffIdOf(a)));
+        });
         if (date) attendances = attendances.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0]);
         else {
             if (dateFrom) attendances = attendances.filter(a => String(a.date).split('T')[0] >= String(dateFrom).split('T')[0]);
             if (dateTo) attendances = attendances.filter(a => String(a.date).split('T')[0] <= String(dateTo).split('T')[0]);
         }
         if (groupId) attendances = attendances.filter(a => String(groupIdOf(a)) === String(groupId));
-        else if (type) attendances = attendances.filter(a => (a.type || '') === type);
+        else if (type) attendances = attendances.filter(a => attTypeOf(a) === type);
 
         attendances.sort((a, b) => {
             const d = new Date(b.date) - new Date(a.date);
@@ -112,7 +121,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
             if (sId) attendances = attendances.filter(a => String(staffIdOf(a)) === String(sId));
             else attendances = attendances.filter(a => staffIds.includes(String(staffIdOf(a))));
         } else if (teacherId) {
-            attendances = attendances.filter(a => String(teacherIdOf(a)) === String(teacherId) && a.type === 'teacher');
+            attendances = attendances.filter(a => String(teacherIdOf(a)) === String(teacherId) && attTypeOf(a) === 'teacher');
         } else if (studentId) {
             attendances = attendances.filter(a => String(studentIdOf(a)) === String(studentId));
         } else {
@@ -200,7 +209,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
             }
 
             const allAtt = await fetchAllRows('attendances');
-            const ex = allAtt.find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'teacher');
+            const ex = allAtt.find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === 'teacher');
             if (ex) {
                 await safeAttUpdate(rowId(ex), { ...attStatusField(attendance), reason: reasonText, updatedat: new Date().toISOString() });
                 saved = { ...ex, attendance, status: attendance, reason: reasonText };
@@ -225,7 +234,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
             }
 
             const allAtt = await fetchAllRows('attendances');
-            const ex = allAtt.find(a => String(staffIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'staff');
+            const ex = allAtt.find(a => String(staffIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === 'staff');
             if (ex) {
                 await safeAttUpdate(rowId(ex), { ...attStatusField(attendance), reason: reasonText, updatedat: new Date().toISOString() });
                 saved = { ...ex, attendance, status: attendance, reason: reasonText };
@@ -256,7 +265,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
             const groupObjId = groupId || null;
 
             const allAtt = await fetchAllRows('attendances');
-            const exList = allAtt.filter(a => String(studentIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && String(groupIdOf(a) || '') === String(groupObjId || ''));
+            const exList = allAtt.filter(a => String(studentIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === 'student' && String(groupIdOf(a) || '') === String(groupObjId || ''));
             const ex = exList[0];
 
             // Duplikatlarni tozalash (eski logika)

@@ -7,6 +7,7 @@ const ex = require('ex' + 'press');
 const router = ex.Router();
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
+const { ensureSubscriptionNotification } = require('../services/subscriptionNotification');
 
 // Kichik / katta harf farqini hisobga olib, qiymatni olish
 function pick(obj, ...names) {
@@ -24,6 +25,10 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const user = req.user;
         const now = new Date();
         const userId = String(user.id || user._id);
+
+        // Obunaga <3 kun qolsa bildirishnoma yaratiladi (kuniga 1 marta).
+        // Sidebar badge har sahifada shu endpointni chaqiradi — lazy trigger.
+        await ensureSubscriptionNotification(user);
 
         // ❗ TUZATILDI: SQL da isActive / expiresAt / createdAt so'ralmaydi
         // Hamma qatorni olib, filtrni JS da qilamiz — ustun nomi xato bo'lsa ham 500 chiqmaydi
