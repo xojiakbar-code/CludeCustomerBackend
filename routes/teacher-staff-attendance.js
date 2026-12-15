@@ -67,14 +67,12 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         const admin = await findAdmin(userId);
 
         const settings = admin?.telegramSettings || {};
-        const botTokenKey = type === 'teachers' ? 'teacherBotToken' : 'staffBotToken';
-        const channelIdKey = type === 'teachers' ? 'teacherChannelId' : 'staffChannelId';
-        const verifiedKey = type === 'teachers' ? 'teacherVerified' : 'staffVerified';
-
-        // ❗ settings ichida ham camelCase / lowercase bo'lishi mumkin
-        let encryptedBotToken = pick(settings, botTokenKey, botTokenKey.toLowerCase());
-        let channelId = pick(settings, channelIdKey, channelIdKey.toLowerCase());
-        const isVerified = pick(settings, verifiedKey, verifiedKey.toLowerCase()) === true;
+        // Xodimlar uchun alohida bot olib tashlandi: faqat asosiy bot.
+        // O'qituvchilar alohida boti saqlanib qoldi.
+        const isTeachers = type === 'teachers';
+        let encryptedBotToken = isTeachers ? pick(settings, 'teacherBotToken', 'teacherbottoken') : null;
+        let channelId = isTeachers ? pick(settings, 'teacherChannelId', 'teacherchannelid') : null;
+        const isVerified = isTeachers && pick(settings, 'teacherVerified', 'teacherverified') === true;
 
         // Alohida teacher/staff bot sozlanmagan bo'lsa — asosiy bot
         // (Sozlamalar > Telegram) ishlatiladi; kanal ham asosiy kanaldan
@@ -91,7 +89,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         if (!encryptedBotToken) {
             return res.status(400).json({
                 success: false,
-                message: `${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} uchun bot sozlanmagan! Davomat sahifasida bot token kiriting yoki Sozlamalarda asosiy botni ulang.`,
+                message: 'Asosiy bot sozlanmagan! Sozlamalarda asosiy botni ulang.',
                 action: 'go_to_settings'
             });
         }
@@ -276,8 +274,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         const admin = await findAdmin(userId);
 
         const settings = admin?.telegramSettings || {};
-        const botTokenKey = type === 'teachers' ? 'teacherBotToken' : 'staffBotToken';
-        const encryptedBotToken = pick(settings, botTokenKey, botTokenKey.toLowerCase()) || pick(settings, 'botToken', 'bottoken');
+        const encryptedBotToken = (type === 'teachers' ? pick(settings, 'teacherBotToken', 'teacherbottoken') : null) || pick(settings, 'botToken', 'bottoken');
 
         let groupDeleted = false;
         let personalDeleted = 0;
