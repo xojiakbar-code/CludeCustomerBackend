@@ -115,23 +115,23 @@ async function processLessonNotification(group, date, lesson, type) {
 
         const ids = (group.students || []).map(String);
         const { data: students } = ids.length
-            ? await supabase.from('students').select('*').in('_id', ids).eq('status', 'active')
+            ? await supabase.from('students').select('*').in('id', ids).eq('status', 'active')
             : { data: [] };
 
         const { data: teacher } = group.teacherId
-            ? await supabase.from('teachers').select('*').eq('_id', String(group.teacherId)).single()
+            ? await supabase.from('teachers').select('*').eq('id', String(group.teacherid || group.teacherId)).single()
             : { data: null };
 
-        const studentIds = (students || []).map(s => String(s._id));
+        const studentIds = (students || []).map(s => String(s.id || s._id));
         const { data: studentTelegramUsers } = studentIds.length
-            ? await supabase.from('telegram_users').select('*').eq('adminCustomerId', group.adminCustomerId).eq('userType', 'student').in('linkedEntityId', studentIds).eq('isActive', true)
+            ? await supabase.from('telegramusers').select('*').eq('admincustomerid', group.admincustomerid || group.adminCustomerId).eq('usertype', 'student').in('linkedentityid', studentIds).eq('isactive', true)
             : { data: [] };
 
         const { data: teacherTelegramUser } = teacher
-            ? await supabase.from('telegram_users').select('*').eq('adminCustomerId', group.adminCustomerId).eq('userType', 'teacher').eq('linkedEntityId', String(teacher._id)).eq('isActive', true).single()
+            ? await supabase.from('telegramusers').select('*').eq('admincustomerid', group.admincustomerid || group.adminCustomerId).eq('usertype', 'teacher').eq('linkedentityid', String(teacher.id || teacher._id)).eq('isactive', true).maybeSingle()
             : { data: null };
 
-        const { data: admin } = await supabase.from('admincustomers').select('*').eq('_id', group.adminCustomerId).single();
+        const { data: admin } = await supabase.from('admincustomers').select('*').eq('id', group.admincustomerid || group.adminCustomerId).maybeSingle();
 
         let result;
         if (type === 'start') {

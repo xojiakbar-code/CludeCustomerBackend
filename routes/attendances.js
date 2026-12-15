@@ -379,7 +379,7 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         else channelId = staffCh || mainCh;
 
         const botToken = pick(tgSettings, 'bottoken', 'botToken');
-        if (!botToken || !channelId) {
+        if (!botToken) {
             const typeLabel = lockType === 'students' ? 'O\'quvchilar' : (lockType === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar');
             return res.status(400).json({
                 success: false,
@@ -387,6 +387,8 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
                 action: 'go_to_settings'
             });
         }
+        // Kanal ixtiyoriy: kanal bo'lmasa asosiy bot ulangan
+        // foydalanuvchilarga shaxsiy xabar yuboradi (pastda tekshiriladi)
 
         const [teachersRes, studentsRes, staffRes] = await Promise.all([
             supabase.from('teachers').select('*').limit(1000),
@@ -409,11 +411,13 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         const allAtt = await fetchAllRows('attendances');
         let attendances = [];
         if (lockType === 'students') {
-            attendances = allAtt.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && students.map(s => String(rowId(s))).includes(String(studentIdOf(a))));
+            attendances = allAtt.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === 'student' && students.map(s => String(rowId(s))).includes(String(studentIdOf(a))));
         } else {
-            attendances = allAtt.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (
-                ((a.type || '') === 'teacher' && teachers.map(t => String(rowId(t))).includes(String(teacherIdOf(a)))) ||
-                ((a.type || '') === 'staff' && staff.map(s => String(rowId(s))).includes(String(staffIdOf(a))))
+            const wantType = lockType === 'teachers' ? 'teacher' : 'staff';
+            attendances = allAtt.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && attTypeOf(a) === wantType && (
+                wantType === 'teacher'
+                    ? teachers.map(t => String(rowId(t))).includes(String(teacherIdOf(a)))
+                    : staff.map(s => String(rowId(s))).includes(String(staffIdOf(a)))
             ));
         }
 
@@ -421,9 +425,10 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         const seen = new Set();
         attendances.forEach(att => {
             let key = '';
-            if (teacherIdOf(att)) key = `teacher_${teacherIdOf(att)}`;
-            else if (studentIdOf(att)) key = `student_${studentIdOf(att)}`;
-            else if (staffIdOf(att)) key = `staff_${staffIdOf(att)}`;
+            const attT = attTypeOf(att);
+            if (attT === 'student' && studentIdOf(att)) key = `student_${studentIdOf(att)}`;
+            else if (attT === 'staff' && staffIdOf(att)) key = `staff_${staffIdOf(att)}`;
+            else if (teacherIdOf(att)) key = `teacher_${teacherIdOf(att)}`;
             if (key && !seen.has(key)) {
                 seen.add(key);
                 uniqueAttendances.push(att);
@@ -435,19 +440,20 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         const staffAtt = [];
 
         uniqueAttendances.forEach(att => {
-            if (teacherIdOf(att) && teacherMap[String(teacherIdOf(att))]) {
+            const attT = attTypeOf(att);
+            if (attT === 'teacher' && teacherIdOf(att) && teacherMap[String(teacherIdOf(att))]) {
                 const info = teacherMap[String(teacherIdOf(att))];
                 if (info.status !== 'frozen' && info.status !== 'inactive') {
                     teacherAtt.push({ fullName: info.fullName, phone: info.phone, attendance: attStatusOf(att), reason: att.reason || '' });
                 }
             }
-            if (studentIdOf(att) && studentMap[String(studentIdOf(att))]) {
+            if (attT === 'student' && studentIdOf(att) && studentMap[String(studentIdOf(att))]) {
                 const info = studentMap[String(studentIdOf(att))];
                 if (info.status !== 'frozen' && info.status !== 'inactive') {
                     studentAtt.push({ fullName: info.fullName, phone: info.phone, attendance: attStatusOf(att), reason: att.reason || '' });
                 }
             }
-            if (staffIdOf(att) && staffMap[String(staffIdOf(att))]) {
+            if (attT === 'staff' && staffIdOf(att) && staffMap[String(staffIdOf(att))]) {
                 const info = staffMap[String(staffIdOf(att))];
                 if (info.status !== 'frozen' && info.status !== 'inactive') {
                     staffAtt.push({ fullName: info.fullName, phone: info.phone, attendance: attStatusOf(att), reason: att.reason || '' });
@@ -455,9 +461,9 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             }
         });
 
-        const finalTeachers = lockType === 'students' ? [] : teacherAtt;
+        const finalTeachers = lockType === 'teachers' ? teacherAtt : [];
         const finalStudents = lockType === 'students' ? studentAtt : [];
-        const finalStaff = lockType === 'students' ? [] : staffAtt;
+        const finalStaff = lockType === 'staff' ? staffAtt : [];
 
         const allAtt2 = [...finalTeachers, ...finalStudents, ...finalStaff];
         const stats = {
@@ -471,14 +477,17 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Bu kunda hech kim belgilanmagan!' });
         }
 
-        const groupResult = await telegramBot.sendAttendanceToChannel({
-            token: botToken,
-            channelId: channelId,
-            date, teachers: finalTeachers, students: finalStudents, staff: finalStaff, stats,
-            schoolName: schoolName
-        });
+        const groupResult = channelId
+            ? await telegramBot.sendAttendanceToChannel({
+                token: botToken,
+                channelId: channelId,
+                date, teachers: finalTeachers, students: finalStudents, staff: finalStaff, stats,
+                schoolName: schoolName
+            })
+            : { success: false, error: 'Kanal ID sozlanmagan (ixtiyoriy)' };
 
-        const { data: allTgUsers } = await supabase.from('telegram_users').select('*').limit(1000);
+        const { data: allTgUsers, error: tgUsersErr } = await supabase.from('telegramusers').select('*').limit(1000);
+        if (tgUsersErr) console.error('❌ telegramusers o\'qish xatosi:', tgUsersErr.message);
         const telegramUsers = (allTgUsers || []).filter(u => String(adminVal(u)) === String(userId) && pick(u, 'isactive', 'isActive') === true);
 
         const personalResult = await telegramBot.sendPersonalAttendances({
@@ -486,6 +495,18 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             teachers: finalTeachers, students: finalStudents, staff: finalStaff,
             schoolName: schoolName, telegramUsers: telegramUsers || []
         });
+
+        if (!groupResult.success && personalResult.sent === 0) {
+            // Hech narsa yetib bormadi — muzlatmaymiz, aniq xato qaytaramiz
+            return res.status(502).json({
+                success: false,
+                message: 'Telegramga xabar yetib bormadi. ' + (channelId
+                    ? ('Kanal xatosi: ' + (groupResult.error || 'noma\'lum') + '. Bot kanalda admin ekanligini tekshiring.')
+                    : 'Kanal ID kiritilmagan va botga ulangan foydalanuvchi topilmadi. Sozlamalarda Kanal ID qo\'shing yoki foydalanuvchilar botga /start bosib telefon raqamini yuborsin.'),
+                group: { success: false, error: groupResult.error },
+                personal: { sent: 0, failed: personalResult.failed, skipped: personalResult.skipped }
+            });
+        }
 
         const lockData = {
             id: crypto.randomUUID(),
@@ -516,16 +537,15 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         }
 
         if (!groupResult.success || personalResult.failed > 0) {
-            await supabase.from('notifications').insert({
+            const { error: notifErr } = await supabase.from('notifications').insert({
                 id: crypto.randomUUID(),
-                recipientid: userId,
-                recipientrole: 'admin_customer',
+                admincustomerid: userId,
                 title: '⚠ Telegram xabarlar',
-                message: `Guruh: ${groupResult.success ? '✅' : '❌'}, Shaxsiy: ✅ ${personalResult.sent} / ❌ ${personalResult.failed}`,
-                type: 'warning', isread: false, isactive: true,
-                createdat: new Date().toISOString(),
-                expiresat: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+                message: `Kanal: ${groupResult.success ? '✅' : '❌ (' + (groupResult.error || '') + ')'}, Shaxsiy: ✅ ${personalResult.sent} / ❌ ${personalResult.failed}`,
+                type: 'warning', isread: false,
+                createdat: new Date().toISOString()
             });
+            if (notifErr) console.error('❌ Bildirishnoma yozilmadi:', notifErr.message);
         }
 
         res.json({

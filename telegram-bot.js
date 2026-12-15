@@ -360,6 +360,19 @@ function formatPersonalMessage({ date, fullName, attendance, reason, roleLabel }
 // ═══════════════════════════════════════════════════════════
 // DAVOMATNI KANALGA YUBORISH (ADMIN DARAJASIDA)
 // ═══════════════════════════════════════════════════════════
+
+// DB qatorlari kichik harfli ustunlar bilan keladi (telegramid,
+// linkedentityid, fullname, id) — yuborish funksiyalari camelCase
+// kutadi; kirishda normallashtiramiz (aks holda chatId undefined).
+function normTgUser(u) {
+    if (!u) return u;
+    return { ...u, telegramId: u.telegramId ?? u.telegramid, linkedEntityId: u.linkedEntityId ?? u.linkedentityid, userType: u.userType ?? u.usertype, fullName: u.fullName ?? u.fullname };
+}
+function normPerson(p) {
+    if (!p) return p;
+    return { ...p, _id: p._id ?? p.id, fullName: p.fullName ?? p.fullname ?? '' };
+}
+
 async function sendAttendanceToChannel({ token, channelId, date, teachers, students, staff, stats, schoolName }) {
     const b = getBot(token);
     if (!b) return { success: false, error: 'Bot yaratilmadi' };
@@ -385,6 +398,7 @@ async function sendAttendanceToChannel({ token, channelId, date, teachers, stude
 // SHAXSIY XABARLARNI YUBORISH (BATCH PARALLEL)
 // ═══════════════════════════════════════════════════════════
 async function sendPersonalAttendances({ token, date, teachers, students, staff, schoolName, telegramUsers }) {
+    telegramUsers = (telegramUsers || []).map(normTgUser);
     const b = getBot(token);
     if (!b) {
         return { success: false, error: 'Bot yaratilmadi', sent: 0, failed: 0, skipped: 0, errors: [], details: [], messages: [] };
@@ -516,6 +530,7 @@ async function deleteMultipleMessages(token, messages) {
 // DARS BOSHLANISH XABARLARI
 // ═══════════════════════════════════════════════════════════
 async function sendLessonStartMessages({ group, lesson, students, teacher, studentTelegramUsers, teacherTelegramUser, admin, date }) {
+    students = (students || []).map(normPerson); teacher = normPerson(teacher); studentTelegramUsers = (studentTelegramUsers || []).map(normTgUser); teacherTelegramUser = normTgUser(teacherTelegramUser); if (admin && !admin.schoolName) admin = { ...admin, schoolName: admin.schoolname || '' };
     const result = {
         success: false,
         channel: { sent: false, messageId: null, chatId: null, error: null },
@@ -601,6 +616,7 @@ async function sendLessonStartMessages({ group, lesson, students, teacher, stude
 }
 
 async function sendLessonEndMessages({ group, lesson, students, teacher, studentTelegramUsers, teacherTelegramUser, admin, date }) {
+    students = (students || []).map(normPerson); teacher = normPerson(teacher); studentTelegramUsers = (studentTelegramUsers || []).map(normTgUser); teacherTelegramUser = normTgUser(teacherTelegramUser); if (admin && !admin.schoolName) admin = { ...admin, schoolName: admin.schoolname || '' };
     const result = {
         success: false,
         channel: { sent: false, messageId: null, chatId: null, error: null },
@@ -796,6 +812,7 @@ async function sendTeacherStaffAttendanceToChannel({ token, channelId, date, typ
 }
 
 async function sendTeacherStaffPersonalMessages({ token, date, type, people, schoolName, telegramUsers }) {
+    telegramUsers = (telegramUsers || []).map(normTgUser);
     const b = getBot(token);
     if (!b) {
         return { success: false, error: 'Bot yaratilmadi', sent: 0, failed: 0, skipped: 0, messages: [] };
@@ -907,6 +924,9 @@ async function getGroupBot(group) {
 // GURUH DAVOMATINI YUBORISH (BATCH PARALLEL)
 // ═══════════════════════════════════════════════════════════
 async function sendGroupAttendance({ group, date, attendance, students, teacher, admin, telegramUsers, teacherTelegramUser }) {
+    students = (students || []).map(normPerson); teacher = normPerson(teacher);
+    telegramUsers = (telegramUsers || []).map(normTgUser); teacherTelegramUser = normTgUser(teacherTelegramUser);
+    if (admin && !admin.schoolName) admin = { ...admin, schoolName: admin.schoolname || '' };
     const result = {
         success: false,
         channel: { sent: false, messageId: null, chatId: null, error: null },
@@ -929,11 +949,13 @@ async function sendGroupAttendance({ group, date, attendance, students, teacher,
             return result;
         }
 
-        const channelId = group.telegram.channelId;
+        const channelId = group.telegram.channelId || group.telegram.groupId || null;
         const schoolName = admin?.schoolName || group.name;
 
-        // 1⃣ KANALGA UMUMIY HISOBOT
-        try {
+        // 1⃣ KANALGA UMUMIY HISOBOT (kanal bo'lmasa shaxsiy xabarlar yetarli)
+        if (!channelId) {
+            result.channel.error = 'Kanal ID sozlanmagan (ixtiyoriy) — faqat shaxsiy xabarlar yuborildi';
+        } else try {
             const channelMessage = buildGroupChannelReport({
                 groupName: group.name, date, attendance, students, teacher, schoolName
             });
@@ -1009,7 +1031,7 @@ async function sendGroupAttendance({ group, date, attendance, students, teacher,
             result.teacher.error = 'O\'qituvchi botga ulanmagan';
         }
 
-        result.success = result.channel.sent;
+        result.success = result.channel.sent || result.students.sent > 0 || result.teacher.sent;
         return result;
     } catch (error) {
         console.error('❌ sendGroupAttendance xatosi:', error);

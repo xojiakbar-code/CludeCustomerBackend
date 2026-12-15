@@ -13,6 +13,7 @@ const upload = require('../middleware/upload');
 const { isR2Configured, deleteFromR2, extractKeyFromUrl } = require('../config/r2');
 const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const telegramBot = require('../telegram-bot');
+const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
 const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, attStatusField, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
@@ -116,7 +117,9 @@ function outGroup(g) {
         createdAt: pick(g, 'createdat', 'createdAt'),
         createdat: pick(g, 'createdat', 'createdAt'),
         updatedAt: pick(g, 'updatedat', 'updatedAt'),
-        updatedat: pick(g, 'updatedat', 'updatedAt')
+        updatedat: pick(g, 'updatedat', 'updatedAt'),
+        // Bot token frontendga hech qachon to'liq qaytmaydi
+        telegram: g.telegram ? { ...g.telegram, botToken: g.telegram.botToken ? '••••••••' : null, webhookUrl: undefined } : (g.telegram || null)
     };
 }
 
@@ -642,7 +645,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
 
         if (group.telegram?.botToken) {
             try {
-                await telegramBot.deleteWebhook(group.telegram.botToken);
+                await telegramBot.deleteWebhook(decryptToken(group.telegram.botToken) || group.telegram.botToken);
                 console.log(`🗑 Webhook o'chirildi: @${group.telegram.botUsername}`);
             } catch (e) {
                 console.warn('⚠️ Webhook o\'chirish xatosi:', e.message);
@@ -882,7 +885,7 @@ router.post('/:id/telegram/save', authAdminCustomer, async (req, res) => {
 
         const telegramData = {
             ...(group.telegram || {}),
-            botToken,
+            botToken: encryptToken(botToken),
             botUsername: botVerify.botUsername,
             botName: botVerify.botName,
             botId: botVerify.botId,
@@ -894,7 +897,6 @@ router.post('/:id/telegram/save', authAdminCustomer, async (req, res) => {
             verified: true,
             lastVerified: new Date().toISOString(),
             enabled: true,
-            webhookUrl: webhookResult.webhookUrl,
             webhookSetAt: new Date().toISOString()
         };
 
@@ -945,7 +947,7 @@ router.delete('/:id/telegram', authAdminCustomer, async (req, res) => {
 
         if (group.telegram?.botToken) {
             try {
-                await telegramBot.deleteWebhook(group.telegram.botToken);
+                await telegramBot.deleteWebhook(decryptToken(group.telegram.botToken) || group.telegram.botToken);
                 console.log(`🗑 Webhook o'chirildi: @${group.telegram.botUsername}`);
             } catch (e) {
                 console.warn('⚠️ Webhook o\'chirish xatosi:', e.message);
@@ -1046,27 +1048,34 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
 
-        if (!group.telegram?.botToken || (!group.telegram?.channelId && !group.telegram?.groupId)) {
-            return res.status(400).json({
-                success: false,
-                message: '⚠️ Guruhga Telegram bot sozlanmagan!',
-                action: 'setup_telegram'
-            });
-        }
-
-        if (!group.telegram.verified) {
-            return res.status(400).json({
-                success: false,
-                message: '⚠️ Telegram sozlamalari tekshirilmagan!',
-                action: 'setup_telegram'
-            });
-        }
-
         const { data: admin } = await supabase
             .from('admincustomers')
             .select('*')
             .eq('id', String(userId))
             .maybeSingle();
+
+        // Guruh boti sozlanmagan bo'lsa asosiy bot (Sozlamalar > Telegram)
+        // ishlatiladi; kanal ham asosiy kanaldan, bo'lmasa shaxsiy xabarlar.
+        if (!group.telegram?.botToken || !group.telegram.verified) {
+            const s = pick(admin, 'telegramsettings', 'telegramSettings') || {};
+            const mainToken = pick(s, 'botToken', 'bottoken');
+            if (mainToken) {
+                group.telegram = {
+                    botToken: mainToken,
+                    botUsername: s.botUsername || '',
+                    channelId: pick(s, 'channelId', 'channelid') || null,
+                    verified: true,
+                    viaMainBot: true
+                };
+            }
+        }
+        if (!group.telegram?.botToken) {
+            return res.status(400).json({
+                success: false,
+                message: '⚠️ Telegram bot sozlanmagan! Guruhga bot ulang yoki Sozlamalarda asosiy botni sozlang.',
+                action: 'setup_telegram'
+            });
+        }
 
         const studentIds = attendance.map(a => a.studentId).filter(Boolean);
         let students = [];

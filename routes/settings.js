@@ -101,24 +101,32 @@ async function getAdminSettings(userId) {
             if (!token) {
                 return res.status(400).json({ success: false, message: 'Bot Token majburiy!' });
             }
-            if (!channel) {
-                return res.status(400).json({ success: false, message: 'Kanal ID majburiy!' });
-            }
-            if (!/^-?\d+$/.test(channel)) {
+            if (channel && !/^-?\d+$/.test(channel)) {
                 return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan iborat!' });
             }
             if (pass && pass.length < 4) {
                 return res.status(400).json({ success: false, message: 'Parol kamida 4 ta belgidan iborat bo\'lsin!' });
             }
 
-            const adminCheck = await telegramBot.checkBotIsAdmin(token, channel);
-            if (!adminCheck.success) {
-                return res.status(400).json({
-                    success: false,
-                    message: adminCheck.error,
-                    action: adminCheck.action,
-                    botUsername: adminCheck.botUsername
-                });
+            // Kanal ixtiyoriy: kanalsiz token getMe bilan tekshiriladi,
+            // davomat shaxsiy xabarlar orqali ketadi
+            let adminCheck;
+            if (channel) {
+                adminCheck = await telegramBot.checkBotIsAdmin(token, channel);
+                if (!adminCheck.success) {
+                    return res.status(400).json({
+                        success: false,
+                        message: adminCheck.error,
+                        action: adminCheck.action,
+                        botUsername: adminCheck.botUsername
+                    });
+                }
+            } else {
+                const verify = await telegramBot.verifyBotToken(token);
+                if (!verify.success) {
+                    return res.status(400).json({ success: false, message: verify.error || 'Bot token noto\'g\'ri!' });
+                }
+                adminCheck = { botUsername: verify.botUsername, botName: verify.botName, botId: verify.botId, channelTitle: '' };
             }
 
             const baseUrl = webhookBaseUrl();
@@ -136,7 +144,6 @@ async function getAdminSettings(userId) {
                 [K('BotId')]: adminCheck.botId,
                 [K('ChannelTitle')]: adminCheck.channelTitle,
                 [K('Verified')]: true,
-                [K('WebhookUrl')]: webhookResult.webhookUrl || null,
                 [K('WebhookSetAt')]: new Date().toISOString()
             };
 

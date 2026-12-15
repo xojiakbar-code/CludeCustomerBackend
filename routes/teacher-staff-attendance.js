@@ -10,7 +10,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { decryptToken } = require('../utils/tokenHelpers');
-const { safeLockInsert, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
+const { safeLockInsert, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -72,14 +72,26 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         const verifiedKey = type === 'teachers' ? 'teacherVerified' : 'staffVerified';
 
         // ❗ settings ichida ham camelCase / lowercase bo'lishi mumkin
-        const encryptedBotToken = pick(settings, botTokenKey, botTokenKey.toLowerCase());
-        const channelId = pick(settings, channelIdKey, channelIdKey.toLowerCase());
+        let encryptedBotToken = pick(settings, botTokenKey, botTokenKey.toLowerCase());
+        let channelId = pick(settings, channelIdKey, channelIdKey.toLowerCase());
         const isVerified = pick(settings, verifiedKey, verifiedKey.toLowerCase()) === true;
 
-        if (!encryptedBotToken || !channelId || !isVerified) {
+        // Alohida teacher/staff bot sozlanmagan bo'lsa — asosiy bot
+        // (Sozlamalar > Telegram) ishlatiladi; kanal ham asosiy kanaldan
+        // olinadi, kanal bo'lmasa shaxsiy xabarlar yuboriladi.
+        let usedMainBot = false;
+        if (!encryptedBotToken || !isVerified) {
+            const mainToken = pick(settings, 'botToken', 'bottoken');
+            if (mainToken) {
+                encryptedBotToken = mainToken;
+                usedMainBot = true;
+                if (!channelId) channelId = pick(settings, 'channelId', 'channelid');
+            }
+        }
+        if (!encryptedBotToken) {
             return res.status(400).json({
                 success: false,
-                message: `${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} uchun bot sozlanmagan!`,
+                message: `${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} uchun bot sozlanmagan! Davomat sahifasida bot token kiriting yoki Sozlamalarda asosiy botni ulang.`,
                 action: 'go_to_settings'
             });
         }
@@ -102,7 +114,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         const peopleIds = people.map(p => String(rowId(p)));
         const { data: allAtt } = await supabase.from('attendances').select('*').limit(1000);
         primeAttendanceStatusColumn(allAtt);
-        const attendances = peopleIds.length ? (allAtt || []).filter(a => a.date === date && a.type === attendanceType && peopleIds.includes(String(pick(a, idField, idField === 'teacherid' ? 'teacherId' : 'staffId')))) : [];
+        const attendances = peopleIds.length ? (allAtt || []).filter(a => String(a.date).split('T')[0] === date && attTypeOf(a) === attendanceType && peopleIds.includes(String(pick(a, idField, idField === 'teacherid' ? 'teacherId' : 'staffId')))) : [];
 
         const peopleList = [];
         const stats = { total: 0, present: 0, reason: 0, absent: 0, notMarked: 0 };
@@ -142,15 +154,17 @@ router.post('/send', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'Hech kim belgilanmagan!' });
         }
 
-        const channelResult = await telegramBot.sendTeacherStaffAttendanceToChannel({
-            token: botToken,
-            channelId: channelId,
-            date: date,
-            type: type,
-            people: peopleList,
-            stats: stats,
-            schoolName: admin.schoolName || ''
-        });
+        const channelResult = channelId
+            ? await telegramBot.sendTeacherStaffAttendanceToChannel({
+                token: botToken,
+                channelId: channelId,
+                date: date,
+                type: type,
+                people: peopleList,
+                stats: stats,
+                schoolName: admin.schoolName || ''
+            })
+            : { success: false, error: 'Kanal ID sozlanmagan (ixtiyoriy)' };
 
         const { data: allTg } = await supabase.from('telegramusers').select('*').limit(1000);
         const telegramUsers = (allTg || []).filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId) && pick(t, 'usertype', 'userType') === (type === 'teachers' ? 'teacher' : 'staff') && (pick(t, 'isactive', 'isActive') === true || pick(t, 'isactive', 'isActive') === 1));
@@ -163,6 +177,17 @@ router.post('/send', authAdminCustomer, async (req, res) => {
             schoolName: admin.schoolName || '',
             telegramUsers: telegramUsers || []
         });
+
+        if (!channelResult.success && personalResult.sent === 0) {
+            return res.status(502).json({
+                success: false,
+                message: 'Telegramga xabar yetib bormadi. ' + (channelId
+                    ? ('Kanal xatosi: ' + (channelResult.error || 'noma\'lum') + '. Bot kanalda admin ekanligini tekshiring.')
+                    : 'Kanal ID kiritilmagan va botga ulangan foydalanuvchi topilmadi. Kanal ID qo\'shing yoki foydalanuvchilar botga /start bosib telefon raqamini yuborsin.'),
+                channel: { success: false, error: channelResult.error },
+                personal: { sent: 0, failed: personalResult.failed, skipped: personalResult.skipped }
+            });
+        }
 
         // Lock yozish: phantom ustunlar safeWrite bilan chetlab o'tiladi;
         // xato bo'lsa javobda lockSaved:false ko'rsatiladi (telegram ketgan)
@@ -191,7 +216,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
-            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!`,
+            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (usedMainBot ? ' (asosiy bot orqali)' : ''),
             lockSaved,
             lock: {
                 date: date,
@@ -252,7 +277,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const settings = admin?.telegramSettings || {};
         const botTokenKey = type === 'teachers' ? 'teacherBotToken' : 'staffBotToken';
-        const encryptedBotToken = pick(settings, botTokenKey, botTokenKey.toLowerCase());
+        const encryptedBotToken = pick(settings, botTokenKey, botTokenKey.toLowerCase()) || pick(settings, 'botToken', 'bottoken');
 
         let groupDeleted = false;
         let personalDeleted = 0;

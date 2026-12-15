@@ -40,7 +40,7 @@ async function findOwnerByToken(token) {
             return { admin, type: 'staff' };
         }
         if (botToken && decryptToken(botToken) === token) {
-            return { admin, type: 'teacher' };
+            return { admin, type: 'main' };
         }
     }
     return null;
@@ -96,7 +96,7 @@ router.post('/:token', async (req, res) => {
 
         const owner = await findOwnerByToken(token);
         const { data: allGroups } = await supabase.from('groups').select('*').limit(1000);
-        const group = (allGroups || []).find(g => g.telegram?.botToken === token || g.telegram?.bottoken === token) || null;
+        const group = (allGroups || []).find(g => { const gt = g.telegram?.botToken || g.telegram?.bottoken; return gt && decryptToken(gt) === token; }) || null;
 
         const removeKb = { reply_markup: { remove_keyboard: true } };
         const contactKb = {
@@ -160,13 +160,18 @@ router.post('/:token', async (req, res) => {
                 }
             }
             if (!person && !group && owner) {
-                // 2) Global bot: Teacher yoki Staffni qidiramiz
+                // 2) Global/asosiy bot: asosiy botda o'quvchi, o'qituvchi
+                // va xodim — uchalasi ham telefon orqali ulanadi
                 adminId = rowId(owner.admin);
-                const coll = owner.type === 'teacher' ? 'teachers' : 'staff';
-                const { data: list } = await supabase.from(coll).select('*').limit(1000);
-                const filtered = (list || []).filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(adminId));
-                person = filtered.find(p => phoneKey(p.phone) === key);
-                if (person) pType = owner.type;
+                const colls = owner.type === 'main'
+                    ? [['teachers', 'teacher'], ['staff', 'staff'], ['students', 'student']]
+                    : [[owner.type === 'teacher' ? 'teachers' : 'staff', owner.type]];
+                for (const [coll, cType] of colls) {
+                    const { data: list } = await supabase.from(coll).select('*').limit(1000);
+                    const filtered = (list || []).filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(adminId));
+                    person = filtered.find(p => phoneKey(p.phone) === key);
+                    if (person) { pType = cType; break; }
+                }
             }
 
             if (!person) {

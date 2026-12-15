@@ -62,7 +62,7 @@ async function restoreGroupWebhooks() {
 
 async function migrateOldTelegramUsers() {
     try {
-        const { data: users } = await supabase.from('telegram_users').select('*').eq('isActive', true);
+        const { data: users } = await supabase.from('telegramusers').select('*').eq('isactive', true);
 
         // currentGroupPassword yo'q bo'lganlar
         const needMigrate = (users || []).filter(u => u.currentGroupPassword === undefined || u.currentGroupPassword === null);
@@ -77,26 +77,26 @@ async function migrateOldTelegramUsers() {
         for (const user of needMigrate) {
             let currentPassword = null;
 
-            if (user.userType === 'student' && user.passwordContext) {
+            if ((user.usertype || user.userType) === 'student' && user.passwordContext) {
                 if (user.passwordContext) {
-                    const { data: group } = await supabase.from('groups').select('*').eq('_id', String(user.passwordContext)).single();
+                    const { data: group } = await supabase.from('groups').select('*').eq('id', String(user.passwordContext)).single();
                     if (group) currentPassword = String(group.password || '').trim();
                 }
             }
-            else if (user.userType === 'teacher') {
+            else if ((user.usertype || user.userType) === 'teacher') {
                 if (user.passwordContext === 'teacher_own') {
-                    const { data: teacher } = await supabase.from('teachers').select('*').eq('_id', String(user.linkedEntityId)).single();
+                    const { data: teacher } = await supabase.from('teachers').select('*').eq('_id', String(user.linkedentityid || user.linkedEntityId)).single();
                     if (teacher && teacher.botPassword) {
                         currentPassword = String(teacher.botPassword || '').trim();
                     }
                 } else if (user.passwordContext) {
-                    const { data: group } = await supabase.from('groups').select('*').eq('_id', String(user.passwordContext)).single();
+                    const { data: group } = await supabase.from('groups').select('*').eq('id', String(user.passwordContext)).single();
                     if (group) currentPassword = String(group.password || '').trim();
                 }
             }
-            else if (user.userType === 'staff') {
+            else if ((user.usertype || user.userType) === 'staff') {
                 if (user.passwordContext === 'staff_own') {
-                    const { data: staff } = await supabase.from('staff').select('*').eq('_id', String(user.linkedEntityId)).single();
+                    const { data: staff } = await supabase.from('staff').select('*').eq('_id', String(user.linkedentityid || user.linkedEntityId)).single();
                     if (staff && staff.botPassword) {
                         currentPassword = String(staff.botPassword || '').trim();
                     }
@@ -104,10 +104,10 @@ async function migrateOldTelegramUsers() {
             }
 
             if (currentPassword !== null) {
-                await supabase.from('telegram_users').update({ currentGroupPassword: currentPassword, updatedAt: new Date().toISOString() }).eq('_id', user._id);
+                await supabase.from('telegramusers').update({ updatedat: new Date().toISOString() }).eq('id', user.id || user._id);
                 migrated++;
             } else {
-                await supabase.from('telegram_users').update({ currentGroupPassword: '', updatedAt: new Date().toISOString() }).eq('_id', user._id);
+                await supabase.from('telegramusers').update({ updatedat: new Date().toISOString() }).eq('id', user.id || user._id);
             }
         }
 
