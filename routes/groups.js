@@ -1083,27 +1083,9 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             .eq('id', String(userId))
             .maybeSingle();
 
-        // Guruh boti sozlanmagan bo'lsa asosiy bot (Sozlamalar > Telegram)
-        // ishlatiladi; kanal ham asosiy kanaldan, bo'lmasa shaxsiy xabarlar.
-        if (!group.telegram?.botToken || !group.telegram.verified) {
-            const s = pick(admin, 'telegramsettings', 'telegramSettings') || {};
-            const mainToken = pick(s, 'botToken', 'bottoken');
-            if (mainToken) {
-                group.telegram = {
-                    botToken: mainToken,
-                    botUsername: s.botUsername || '',
-                    channelId: pick(s, 'channelId', 'channelid') || null,
-                    verified: true,
-                    viaMainBot: true
-                };
-            }
-        }
+        // FAQAT shu guruhning boti (Guruhlar paneli); asosiy botga fallback yo'q
         if (!group.telegram?.botToken) {
-            return res.status(400).json({
-                success: false,
-                message: '⚠️ Telegram bot sozlanmagan! Guruhga bot ulang yoki Sozlamalarda asosiy botni sozlang.',
-                action: 'setup_telegram'
-            });
+            return res.status(400).json({ success: false, message: 'Guruhlar panelida bot ulanmagan! Guruh kartasida bot token va kanal/guruh ID ni ulang.', action: 'setup_telegram' });
         }
 
         const studentIds = attendance.map(a => a.studentId).filter(Boolean);

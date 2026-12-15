@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
+const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
 const { safeAttendanceInsert, safeAttendanceUpdate, safeLockInsert, attStatusField, attStatusOf, attTypeOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 // ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
@@ -369,26 +370,11 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         const tgSettings = tgSettingsOf(user);
         const schoolName = pick(user, 'schoolname', 'schoolName') || '';
 
-        let channelId = null;
-        const studentsCh = pick(tgSettings, 'studentschannelid', 'studentsChannelId');
-        const teacherCh = pick(tgSettings, 'teacherchannelid', 'teacherChannelId');
-        const staffCh = pick(tgSettings, 'staffchannelid', 'staffChannelId');
-        const mainCh = pick(tgSettings, 'channelid', 'channelId');
-        if (lockType === 'students') channelId = studentsCh || mainCh;
-        else if (lockType === 'teachers') channelId = teacherCh || mainCh;
-        else channelId = staffCh || mainCh;
-
-        const botToken = pick(tgSettings, 'bottoken', 'botToken');
-        if (!botToken) {
-            const typeLabel = lockType === 'students' ? 'O\'quvchilar' : (lockType === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar');
-            return res.status(400).json({
-                success: false,
-                message: `${typeLabel} uchun Telegram bot sozlanmagan. Sozlamalar bo'limiga o'ting.`,
-                action: 'go_to_settings'
-            });
-        }
-        // Kanal ixtiyoriy: kanal bo'lmasa asosiy bot ulangan
-        // foydalanuvchilarga shaxsiy xabar yuboradi (pastda tekshiriladi)
+        // Davomat FAQAT Guruhlar panelidagi bot orqali (asosiy bot emas)
+        const groupBot = await resolveGroupBot(supabase, userId);
+        if (!groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
+        const botToken = groupBot.token;
+        const channelId = groupBot.channelId;
 
         const [teachersRes, studentsRes, staffRes] = await Promise.all([
             supabase.from('teachers').select('*').limit(1000),
@@ -582,8 +568,8 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(500);
         const user = (allUsers || []).find(u => String(rowId(u)) === String(userId));
-        const tgSettings = tgSettingsOf(user);
-        const botToken = pick(tgSettings, 'bottoken', 'botToken');
+        const groupBot = await resolveGroupBot(supabase, userId);
+        const botToken = groupBot ? groupBot.token : null;
 
         let groupDeleted = false;
         let personalDeleted = 0;

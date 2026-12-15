@@ -9,6 +9,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const telegramBot = require('../telegram-bot');
+const { resolveGroupBot } = require('../utils/groupBot');
 const { escapeMd } = require('../utils/misc');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
 const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
@@ -290,16 +291,8 @@ router.post('/attendance', teacherPanelAuth, async (req, res) => {
         if (telegramUser) {
             const admin = await findAdminById(pick(student, 'admincustomerid', 'adminCustomerId'));
 
-            let botToken = null;
-            if (groupId) {
-                const group = await findGroupById(groupId);
-                if (group?.telegram?.botToken && group?.telegram?.verified) {
-                    botToken = group.telegram.botToken;
-                }
-            }
-            if (!botToken) {
-                botToken = admin?.telegramSettings?.botToken || admin?.telegramsettings?.botToken;
-            }
+            const gb = await resolveGroupBot(supabase, pick(student,'admincustomerid','adminCustomerId'), groupId ? { groupId } : { teacherIds: [req.teacherId] });
+            const botToken = gb ? gb.token : null;
 
             if (botToken) {
                 const bot = telegramBot.getBot(botToken);
@@ -365,8 +358,6 @@ router.post('/groups/:groupId/send-all', teacherPanelAuth, async (req, res) => {
         let botToken = null;
         if (group?.telegram?.botToken && group?.telegram?.verified) {
             botToken = group.telegram.botToken;
-        } else {
-            botToken = admin?.telegramSettings?.botToken || admin?.telegramsettings?.botToken;
         }
 
         let sent = 0, failed = 0, skipped = 0;
@@ -473,7 +464,8 @@ router.post('/self-attendance', teacherPanelAuth, async (req, res) => {
 
         if (telegramUser) {
             const admin = await findAdminById(pick(teacher, 'admincustomerid', 'adminCustomerId'));
-            const botToken = admin?.telegramSettings?.botToken || admin?.telegramsettings?.botToken;
+            const gb = await resolveGroupBot(supabase, pick(teacher,'admincustomerid','adminCustomerId'), { teacherIds: [rowId(teacher)] });
+            const botToken = gb ? gb.token : null;
 
             if (botToken) {
                 const bot = telegramBot.getBot(botToken);

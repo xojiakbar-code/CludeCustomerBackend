@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
-const { decryptToken } = require('../utils/tokenHelpers');
+const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
 const { safeLockInsert, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 function pick(obj, ...names) {
@@ -66,42 +66,18 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
-        const settings = admin?.telegramSettings || {};
-        // Xodimlar uchun alohida bot olib tashlandi: faqat asosiy bot.
-        // O'qituvchilar alohida boti saqlanib qoldi.
-        const isTeachers = type === 'teachers';
-        let encryptedBotToken = isTeachers ? pick(settings, 'teacherBotToken', 'teacherbottoken') : null;
-        let channelId = isTeachers ? pick(settings, 'teacherChannelId', 'teacherchannelid') : null;
-        const isVerified = isTeachers && pick(settings, 'teacherVerified', 'teacherverified') === true;
-
-        // Alohida teacher/staff bot sozlanmagan bo'lsa — asosiy bot
-        // (Sozlamalar > Telegram) ishlatiladi; kanal ham asosiy kanaldan
-        // olinadi, kanal bo'lmasa shaxsiy xabarlar yuboriladi.
-        let usedMainBot = false;
-        if (!encryptedBotToken || !isVerified) {
-            const mainToken = pick(settings, 'botToken', 'bottoken');
-            if (mainToken) {
-                encryptedBotToken = mainToken;
-                usedMainBot = true;
-                if (!channelId) channelId = pick(settings, 'channelId', 'channelid');
-            }
+        // Davomat FAQAT Guruhlar panelidagi bot orqali.
+        // O'qituvchilar: belgilangan o'qituvchining guruh boti; bo'lmasa birinchi guruh boti.
+        let teacherIds = [];
+        if (type === 'teachers') {
+            const { data: atts } = await supabase.from('attendances').select('*').limit(1000);
+            teacherIds = [...new Set((atts || []).filter(a => String(pick(a,'admincustomerid','adminCustomerId')) === String(userId) && String(a.date).split('T')[0] === String(date).split('T')[0] && pick(a,'teacherid','teacherId')).map(a => String(pick(a,'teacherid','teacherId'))))];
         }
-        if (!encryptedBotToken) {
-            return res.status(400).json({
-                success: false,
-                message: 'Asosiy bot sozlanmagan! Sozlamalarda asosiy botni ulang.',
-                action: 'go_to_settings'
-            });
-        }
-
-        const botToken = decryptToken(encryptedBotToken);
-        if (!botToken) {
-            return res.status(500).json({
-                success: false,
-                message: 'Bot token deshifrlanmadi!',
-                action: 'check_token'
-            });
-        }
+        const groupBot = await resolveGroupBot(supabase, userId, { teacherIds });
+        if (!groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
+        const botToken = groupBot.token;
+        const channelId = groupBot.channelId;
+        const usedMainBot = false;
 
         const peopleCollection = type === 'teachers' ? 'teachers' : 'staff';
         const { data: allPeople } = await supabase.from(peopleCollection).select('*').limit(1000);
@@ -214,7 +190,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
-            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (usedMainBot ? ' (asosiy bot orqali)' : ''),
+            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + ' (guruh boti orqali)',
             lockSaved,
             lock: {
                 date: date,
@@ -273,8 +249,8 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
-        const settings = admin?.telegramSettings || {};
-        const encryptedBotToken = (type === 'teachers' ? pick(settings, 'teacherBotToken', 'teacherbottoken') : null) || pick(settings, 'botToken', 'bottoken');
+        const groupBot = await resolveGroupBot(supabase, userId);
+        const encryptedBotToken = groupBot ? groupBot.token : null;
 
         let groupDeleted = false;
         let personalDeleted = 0;
@@ -283,7 +259,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         let personalBlocked = 0;
 
         if (encryptedBotToken) {
-            const botToken = decryptToken(encryptedBotToken);
+            const botToken = encryptedBotToken;
 
             if (botToken) {
                 const tgMsgId = pick(lock, 'telegrammessageid', 'telegramMessageId');
