@@ -11,6 +11,7 @@ const { supabase } = require('../config/supabase');
 const telegramBot = require('../telegram-bot');
 const { escapeMd } = require('../utils/misc');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
+const { safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -222,13 +223,14 @@ router.get('/groups/:groupId/stats', teacherPanelAuth, async (req, res) => {
         const today = getTashkentDateStr();
         const ids = (group.students || []).map(String);
         const { data: allAtt } = await supabase.from('attendances').select('*').limit(1000);
+        primeAttendanceStatusColumn(allAtt);
         const attendances = ids.length ? (allAtt || []).filter(a => ids.includes(String(pick(a, 'studentid', 'studentId'))) && a.date === today) : [];
 
         const stats = {
             total: (group.students || []).length,
-            present: attendances.filter(a => a.attendance === 'present').length,
-            absent: attendances.filter(a => a.attendance === 'absent').length,
-            absent_reason: attendances.filter(a => a.attendance === 'absent_reason').length,
+            present: attendances.filter(a => attStatusOf(a) === 'present').length,
+            absent: attendances.filter(a => attStatusOf(a) === 'absent').length,
+            absent_reason: attendances.filter(a => attStatusOf(a) === 'absent_reason').length,
             notMarked: (group.students || []).length - attendances.length
         };
 
@@ -265,7 +267,7 @@ router.post('/attendance', teacherPanelAuth, async (req, res) => {
             studentid: String(studentId),
             teacherid: pick(student, 'teacherid', 'teacherId'),
             staffid: null,
-            date, attendance, type: 'student',
+            date, ...attStatusField(attendance), type: 'student',
             reason: (attendance === 'absent_reason' && reason) ? reason.trim() : '',
             admincustomerid: pick(student, 'admincustomerid', 'adminCustomerId'),
             updatedat: new Date().toISOString()
@@ -278,9 +280,9 @@ router.post('/attendance', teacherPanelAuth, async (req, res) => {
         const existing = (allAtt || []).find(a => String(pick(a, 'studentid', 'studentId')) === String(studentId) && a.date === date && a.type === 'student' && (!groupId || String(pick(a, 'groupid', 'groupId')) === String(groupId)));
 
         if (existing) {
-            await supabase.from('attendances').update(updateData).eq('id', String(rowId(existing)));
+            await safeAttendanceUpdate(rowId(existing), updateData);
         } else {
-            await supabase.from('attendances').insert({ id: crypto.randomUUID(), ...updateData, createdat: new Date().toISOString() });
+            await safeAttendanceInsert({ id: crypto.randomUUID(), ...updateData, createdat: new Date().toISOString() });
         }
 
         const telegramUser = await findTelegramUser(String(studentId), 'student');
@@ -397,10 +399,10 @@ router.post('/groups/:groupId/send-all', teacherPanelAuth, async (req, res) => {
                         const statusLabels = { present: 'Keldi', absent: 'Kelmadi', absent_reason: 'Sababli' };
 
                         const msg =
-                            `${statusEmojis[att.attendance] || '⏳'} *Davomat xabari*\n\n` +
+                            `${statusEmojis[attStatusOf(att)] || '⏳'} *Davomat xabari*\n\n` +
                             `📚 *Guruh:* ${escapeMd(group.name)}\n` +
                             `📅 *Sana:* ${escapeMd(targetDate)}\n` +
-                            `🎯 *Holat:* ${statusLabels[att.attendance] || att.attendance}\n` +
+                            `🎯 *Holat:* ${statusLabels[attStatusOf(att)] || attStatusOf(att)}\n` +
                             (att.reason ? `📝 *Sabab:* _${escapeMd(att.reason)}_\n` : '');
 
                         await bot.sendMessage(pick(telegramUser, 'telegramid', 'telegramId'), msg, { parse_mode: 'MarkdownV2' });
@@ -416,9 +418,9 @@ router.post('/groups/:groupId/send-all', teacherPanelAuth, async (req, res) => {
 
         const stats = {
             total: (group.students || []).length,
-            present: attendances.filter(a => a.attendance === 'present').length,
-            absent: attendances.filter(a => a.attendance === 'absent').length,
-            absent_reason: attendances.filter(a => a.attendance === 'absent_reason').length
+            present: attendances.filter(a => attStatusOf(a) === 'present').length,
+            absent: attendances.filter(a => attStatusOf(a) === 'absent').length,
+            absent_reason: attendances.filter(a => attStatusOf(a) === 'absent_reason').length
         };
 
         res.json({
@@ -453,7 +455,7 @@ router.post('/self-attendance', teacherPanelAuth, async (req, res) => {
             teacherid: String(rowId(teacher)),
             studentid: null,
             staffid: null,
-            date, attendance, type: 'teacher',
+            date, ...attStatusField(attendance), type: 'teacher',
             reason: (attendance === 'absent_reason' && reason) ? reason.trim() : '',
             admincustomerid: pick(teacher, 'admincustomerid', 'adminCustomerId'),
             updatedat: new Date().toISOString()
@@ -462,9 +464,9 @@ router.post('/self-attendance', teacherPanelAuth, async (req, res) => {
         const { data: allAtt } = await supabase.from('attendances').select('*').limit(1000);
         const existing = (allAtt || []).find(a => String(pick(a, 'teacherid', 'teacherId')) === String(rowId(teacher)) && a.date === date && a.type === 'teacher');
         if (existing) {
-            await supabase.from('attendances').update(updateData).eq('id', String(rowId(existing)));
+            await safeAttendanceUpdate(rowId(existing), updateData);
         } else {
-            await supabase.from('attendances').insert({ id: crypto.randomUUID(), ...updateData, createdat: new Date().toISOString() });
+            await safeAttendanceInsert({ id: crypto.randomUUID(), ...updateData, createdat: new Date().toISOString() });
         }
 
         const telegramUser = await findTelegramUser(String(rowId(teacher)), 'teacher');

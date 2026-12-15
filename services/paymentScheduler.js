@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { processDueDebts, applyPaymentToOldestDebts } = require('./debtService');
+const { safeWrite } = require('../utils/safeWrite');
 
 const SCHEDULE_TAG_REGEX = /\s*\[__SCHEDULED__:([^\]]+)\]/g;
 
@@ -136,105 +137,61 @@ function evaluateAmountAgainstProfile(paidAmount, expectedAmount) {
     };
 }
 
-function extractMissingColumn(error) {
-    if (!error) return null;
-    const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`;
-    const m1 = msg.match(/Could not find the '([^']+)' column/i);
-    if (m1 && m1[1]) return m1[1];
-    const m2 = msg.match(/column "([^"]+)" of relation/i);
-    if (m2 && m2[1]) return m2[1];
-    return null;
-}
-
-// payments jadvalida bo'lmasligi mumkin bo'lgan ustunlar: xato bersa
-// o'sha ustunni tashlab qayta urinamiz. 'category' shu ro'yxatda
-// bo'lmagani uchun POST /api/payments har doim 500 qaytarardi
-// (jadvalda category ustuni yo'q bo'lsa insert butunlay yiqiladi).
-const OPTIONAL_PAYMENT_COLS = new Set([
-    'scheduledat',
-    'expectedamount',
-    'amountcheck',
-    'amountdiff',
-    'executedat',
-    'category',
-    'month',
-    'paymentmethod',
-    'paymenttype',
-    'note',
-    'paidat',
-    'createdat',
-    'updatedat'
-]);
+// To'lov yozish: umumiy safeWrite (utils/safeWrite) — jadvalda yo'q
+// har qanday ixtiyoriy ustun (category, scheduledat, ...) tashlab
+// qayta uriniladi; majburiy identity/summa/status ustuni yo'q bo'lsa
+// aniq xato. Ilgari faqat OPTIONAL ro'yxatdagilar tashlanardi va
+// ro'yxatda yo'q phantom ustun butun insertni yiqitardi.
+const PAYMENT_REQUIRED_COLS = ['id', 'admincustomerid', 'studentid', 'teacherid', 'staffid', 'amount', 'status', 'date'];
+const PAYMENT_ALIASES = {
+    admincustomerid: ['admin_id', 'admincustomer_id'],
+    studentid: ['student_id'],
+    teacherid: ['teacher_id'],
+    staffid: ['staff_id'],
+    createdat: ['created_at'],
+    updatedat: ['updated_at'],
+    paidat: ['paid_at'],
+    scheduledat: ['scheduled_at']
+};
 
 async function safeSupabaseInsert(table, row) {
-    const payload = { ...row };
     let usedNoteFallback = false;
-
-    for (let i = 0; i <= OPTIONAL_PAYMENT_COLS.size + 1; i++) {
-        const { error } = await supabase.from(table).insert(payload);
-        if (!error) return { ok: true, usedNoteFallback };
-
-        const missingCol = extractMissingColumn(error);
-        if (missingCol && OPTIONAL_PAYMENT_COLS.has(missingCol.toLowerCase())) {
-            const key = Object.keys(payload).find(k => k.toLowerCase() === missingCol.toLowerCase());
-            if (key === 'scheduledat' && payload[key]) {
-                payload.note = appendScheduledMarker(payload.note, payload[key]);
+    const result = await safeWrite({
+        table, op: 'insert', payload: row,
+        required: PAYMENT_REQUIRED_COLS, aliases: PAYMENT_ALIASES,
+        onDrop: (key, value, payload) => {
+            if (key === 'scheduledat' && value) {
+                payload.note = appendScheduledMarker(payload.note, value);
                 usedNoteFallback = true;
             }
-            if (key) delete payload[key];
-            continue;
         }
-        throw error;
-    }
-
+    });
+    // note ustuni ham yo'q bo'lib tashlangan bo'lsa fallback ishlamagan
+    if (!('note' in result.payload)) usedNoteFallback = false;
     return { ok: true, usedNoteFallback };
 }
 
 async function safeSupabaseUpdate(table, id, patch) {
-    const payload = { ...patch };
-
-    for (let i = 0; i <= OPTIONAL_PAYMENT_COLS.size + 1; i++) {
-        const { error } = await supabase.from(table).update(payload).eq('id', String(id));
-        if (!error) return { ok: true };
-
-        const missingCol = extractMissingColumn(error);
-        if (missingCol && OPTIONAL_PAYMENT_COLS.has(missingCol.toLowerCase())) {
-            const key = Object.keys(payload).find(k => k.toLowerCase() === missingCol.toLowerCase());
-            if (key === 'scheduledat' && payload[key]) {
-                payload.note = appendScheduledMarker(payload.note, payload[key]);
+    await safeWrite({
+        table, op: 'update', id, payload: patch,
+        required: PAYMENT_REQUIRED_COLS, aliases: PAYMENT_ALIASES,
+        onDrop: (key, value, payload) => {
+            if (key === 'scheduledat' && value) {
+                payload.note = appendScheduledMarker(payload.note, value);
             }
-            if (key) delete payload[key];
-            continue;
         }
-        throw error;
-    }
-
+    });
     return { ok: true };
 }
 
 async function safeClaimPendingPayment(table, id, patch) {
-    const payload = { ...patch };
-
-    for (let i = 0; i <= OPTIONAL_PAYMENT_COLS.size + 1; i++) {
-        const { data, error } = await supabase
-            .from(table)
-            .update(payload)
-            .eq('id', String(id))
-            .eq('status', 'pending')
-            .select('id');
-
-        if (!error) return Boolean(data && data.length > 0);
-
-        const missingCol = extractMissingColumn(error);
-        if (missingCol && OPTIONAL_PAYMENT_COLS.has(missingCol.toLowerCase())) {
-            const key = Object.keys(payload).find(k => k.toLowerCase() === missingCol.toLowerCase());
-            if (key) delete payload[key];
-            continue;
-        }
-        throw error;
-    }
-
-    return false;
+    const result = await safeWrite({
+        table, op: 'update', id, payload: patch,
+        required: PAYMENT_REQUIRED_COLS, aliases: PAYMENT_ALIASES,
+        extraFilter: q => q.eq('status', 'pending'),
+        select: 'id'
+    });
+    return Boolean(result.data && result.data.length > 0);
 }
 
 async function createSchedulerNotification({ userId, title, message, type }) {

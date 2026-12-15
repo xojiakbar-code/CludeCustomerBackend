@@ -10,6 +10,7 @@ const router = ex.Router();
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { formatDateTime, getTashkentDateStr } = require('../utils/timeHelpers');
+const { attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 // Ustun nomi variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id'];
@@ -112,9 +113,11 @@ async function getTodayAttendanceStats(userId, today) {
 
     for (const col of cols) {
         try {
+            // 'attendance' ustuni jadvalda yo'q (holat 'status'da) —
+            // aniq ustun so'rash 42703 beradi, shuning uchun '*'
             const { data, error } = await supabase
                 .from('attendances')
-                .select('attendance, type, date')
+                .select('*')
                 .gte('date', today)
                 .lt('date', new Date(new Date(today + 'T00:00:00Z').getTime() + 86400000).toISOString().split('T')[0])
                 .eq(col, uid)
@@ -162,8 +165,9 @@ async function getTodayAttendanceStats(userId, today) {
         }
     }
 
+    primeAttendanceStatusColumn(attList);
     (attList || []).forEach(s => {
-        const key = s.attendance || 'present';
+        const key = attStatusOf(s) || 'present';
         attendanceMap[key] = (attendanceMap[key] || 0) + 1;
     });
 

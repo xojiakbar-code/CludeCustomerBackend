@@ -8,6 +8,7 @@ const router = ex.Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
+const { attStatusOf } = require('../utils/safeWrite');
 const { authAdminCustomer } = require('../middleware/auth');
 const { uploadLimiter } = require('../config/rateLimiters');
 const upload = require('../middleware/upload');
@@ -599,9 +600,9 @@ router.get('/:id/attendance', authAdminCustomer, async (req, res) => {
 
         const stats = {
             total: list.length,
-            present: list.filter(a => a.attendance === 'present').length,
-            absent_reason: list.filter(a => a.attendance === 'absent_reason').length,
-            absent: list.filter(a => a.attendance === 'absent').length
+            present: list.filter(a => attStatusOf(a) === 'present').length,
+            absent_reason: list.filter(a => attStatusOf(a) === 'absent_reason').length,
+            absent: list.filter(a => attStatusOf(a) === 'absent').length
         };
         const attendancePercent = stats.total > 0 ? Math.round((stats.present / stats.total) * 100) : 0;
 

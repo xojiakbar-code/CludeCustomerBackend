@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { getSubjectCategory } = require('../utils/subjectCategory');
+const { safeWrite } = require('../utils/safeWrite');
 
 const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -162,57 +163,44 @@ function isEntityActive(row) {
     return String(row?.status || 'active').toLowerCase() === 'active';
 }
 
-function extractMissingColumn(error) {
-    if (!error) return null;
-    const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`;
-    const m1 = msg.match(/Could not find the '([^']+)' column/i);
-    if (m1 && m1[1]) return m1[1];
-    const m2 = msg.match(/column "([^"]+)" of relation/i);
-    if (m2 && m2[1]) return m2[1];
-    return null;
-}
-
-const OPTIONAL_PAYMENT_SCHEDULE_COLS = new Set([
-    'paymenttype', 'paymentamount', 'paymentstartdate', 'paymentanchor', 'nextpaymentdate',
-    'scheduledat', 'expectedamount', 'amountcheck', 'amountdiff', 'executedat', 'periodlabel',
-    'category', 'month', 'paymentmethod', 'note', 'paidat', 'createdat', 'updatedat'
-]);
+// Qarz/to'lov yozish: umumiy safeWrite — phantom ixtiyoriy ustun
+// tashlanadi, majburiy identity/summa/status yo'q bo'lsa xato
+// { ok:false, error } ko'rinishida qaytadi (eski shartnoma saqlanadi).
+const DEBT_REQUIRED_COLS = ['id', 'admincustomerid', 'studentid', 'teacherid', 'staffid', 'entityid', 'amount', 'status', 'date'];
+const DEBT_ALIASES = {
+    admincustomerid: ['admin_id', 'admincustomer_id'],
+    studentid: ['student_id'],
+    teacherid: ['teacher_id'],
+    staffid: ['staff_id'],
+    createdat: ['created_at'],
+    updatedat: ['updated_at'],
+    paidat: ['paid_at'],
+    scheduledat: ['scheduled_at']
+};
 
 async function safeUpdateRow(table, id, patch) {
-    const payload = { ...patch };
-    for (let i = 0; i <= OPTIONAL_PAYMENT_SCHEDULE_COLS.size + 1; i++) {
-        const { error } = await supabase.from(table).update(payload).eq('id', String(id));
-        if (!error) return { ok: true };
-        const missingCol = extractMissingColumn(error);
-        if (missingCol && OPTIONAL_PAYMENT_SCHEDULE_COLS.has(missingCol.toLowerCase())) {
-            const key = Object.keys(payload).find(k => k.toLowerCase() === missingCol.toLowerCase());
-            if (key) {
-                delete payload[key];
-                continue;
-            }
-        }
+    try {
+        await safeWrite({
+            table, op: 'update', id, payload: patch,
+            required: DEBT_REQUIRED_COLS, aliases: DEBT_ALIASES
+        });
+        return { ok: true };
+    } catch (error) {
         return { ok: false, error };
     }
-    return { ok: false };
 }
 
 async function safeInsertRow(table, row) {
-    const payload = { ...row };
-    for (let i = 0; i <= OPTIONAL_PAYMENT_SCHEDULE_COLS.size + 1; i++) {
-        const { error } = await supabase.from(table).insert(payload);
-        if (!error) return { ok: true };
+    try {
+        await safeWrite({
+            table, op: 'insert', payload: row,
+            required: DEBT_REQUIRED_COLS, aliases: DEBT_ALIASES
+        });
+        return { ok: true };
+    } catch (error) {
         if (String(error.code) === '23505') return { ok: true, duplicate: true };
-        const missingCol = extractMissingColumn(error);
-        if (missingCol && OPTIONAL_PAYMENT_SCHEDULE_COLS.has(missingCol.toLowerCase())) {
-            const key = Object.keys(payload).find(k => k.toLowerCase() === missingCol.toLowerCase());
-            if (key) {
-                delete payload[key];
-                continue;
-            }
-        }
         return { ok: false, error };
     }
-    return { ok: false };
 }
 
 // Bitta xodim/o'qituvchi/o'quvchi uchun vaqti kelgan qarzlarni yaratish

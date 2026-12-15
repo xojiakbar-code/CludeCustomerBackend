@@ -156,7 +156,13 @@ async function safeSend(b, chatId, text, options = {}) {
 // ═══════════════════════════════════════════════════════════
 function getAttStatus(att) {
     if (!att) return null;
-    return att.status || att.attendance || null;
+    // Holat ustuni 'status' (jadvalda 'attendance' ustuni yo'q);
+    // eski yozuvlar/variantlar uchun qolgan nomlar ham tekshiriladi.
+    const v = att.status || att.attendance || att.attendancestatus || att.attendance_status;
+    if (typeof v === 'string' && v) return v;
+    if (typeof att.ispresent === 'boolean') return att.ispresent ? 'present' : (att.reason ? 'absent_reason' : 'absent');
+    if (typeof att.is_present === 'boolean') return att.is_present ? 'present' : (att.reason ? 'absent_reason' : 'absent');
+    return null;
 }
 
 // ═══════════════════════════════════════════════════════════

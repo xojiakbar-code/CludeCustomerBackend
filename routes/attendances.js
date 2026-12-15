@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
+const { safeAttendanceInsert, safeAttendanceUpdate, safeLockInsert, attStatusField, attStatusOf, normalizeAttendanceRow, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 // ❗ Admin ustuni variantlari — jadvalda qaysi bo'lsa o'sha ishlaydi
 const ADMIN_COLS = ['admincustomerid', 'admin_id', 'admincustomer_id'];
@@ -46,34 +47,11 @@ async function fetchAllRows(table) {
     }
     return rows;
 }
-// Yo'q ustun xatosida o'sha ustunni tashlab qayta urinish (payments'dagi kabi);
-// boshqa xatoda throw — success soxta bo'lmasligi uchun.
-const OPTIONAL_ATT_COLS = ['groupid', 'reason', 'createdat', 'updatedat', 'staffid'];
-function missingColOf(error) {
-    const text = `${error?.message || ''} ${error?.details || ''} ${error?.hint || ''}`;
-    const m = text.match(/'([a-z_]+)' column/i) || text.match(/column [a-z_.]*?([a-z_]+) does not exist/i);
-    return m ? m[1].toLowerCase() : null;
-}
-async function safeAttInsert(payload) {
-    const body = { ...payload };
-    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
-        const { error } = await supabase.from('attendances').insert(body);
-        if (!error) return;
-        const col = missingColOf(error);
-        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
-        throw error;
-    }
-}
-async function safeAttUpdate(id, payload) {
-    const body = { ...payload };
-    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
-        const { error } = await supabase.from('attendances').update(body).eq('id', String(id));
-        if (!error) return;
-        const col = missingColOf(error);
-        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
-        throw error;
-    }
-}
+// Davomat yozish: utils/safeWrite — 'attendance' ustuni jadvalda yo'q
+// (jonli PGRST204 xatosi), holat 'status' ustuniga yoziladi; boshqa
+// phantom ustunlar alias/tashlash bilan chetlab o'tiladi.
+const safeAttInsert = safeAttendanceInsert;
+const safeAttUpdate = safeAttendanceUpdate;
 
 // ============================================================
 // GET /api/attendances — barcha davomatlar
@@ -148,7 +126,9 @@ router.get('/', authAdminCustomer, async (req, res) => {
         // Kamida bitta ID bo'lishi kerak
         attendances = attendances.filter(a => teacherIdOf(a) || studentIdOf(a) || staffIdOf(a));
 
+        primeAttendanceStatusColumn(allAttRows);
         attendances.forEach(att => {
+            normalizeAttendanceRow(att);
             const tid = teacherIdOf(att), sid = studentIdOf(att), stid = staffIdOf(att);
             if (tid) att.teacherName = teacherMap[String(tid)] || 'Noma\'lum';
             if (sid) att.studentName = studentMap[String(sid)] || 'Noma\'lum';
@@ -222,17 +202,18 @@ router.post('/', authAdminCustomer, async (req, res) => {
             const allAtt = await fetchAllRows('attendances');
             const ex = allAtt.find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'teacher');
             if (ex) {
-                await safeAttUpdate(rowId(ex), { attendance, reason: reasonText, updatedat: new Date().toISOString() });
-                saved = { ...ex, attendance, reason: reasonText };
+                await safeAttUpdate(rowId(ex), { ...attStatusField(attendance), reason: reasonText, updatedat: new Date().toISOString() });
+                saved = { ...ex, attendance, status: attendance, reason: reasonText };
             } else {
-                saved = {
+                const payload = {
                     id: crypto.randomUUID(),
                     teacherid: String(entityId), studentid: null, staffid: null,
-                    date, attendance, type: 'teacher', reason: reasonText,
+                    date, ...attStatusField(attendance), type: 'teacher', reason: reasonText,
                     admincustomerid: userId, groupid: null,
                     createdat: new Date().toISOString(), updatedat: new Date().toISOString()
                 };
-                await safeAttInsert(saved);
+                await safeAttInsert(payload);
+                saved = { ...payload, attendance, status: attendance };
                 wasUpserted = true;
             }
         } else if (type === 'staff') {
@@ -246,17 +227,18 @@ router.post('/', authAdminCustomer, async (req, res) => {
             const allAtt = await fetchAllRows('attendances');
             const ex = allAtt.find(a => String(staffIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'staff');
             if (ex) {
-                await safeAttUpdate(rowId(ex), { attendance, reason: reasonText, updatedat: new Date().toISOString() });
-                saved = { ...ex, attendance, reason: reasonText };
+                await safeAttUpdate(rowId(ex), { ...attStatusField(attendance), reason: reasonText, updatedat: new Date().toISOString() });
+                saved = { ...ex, attendance, status: attendance, reason: reasonText };
             } else {
-                saved = {
+                const payload = {
                     id: crypto.randomUUID(),
                     staffid: String(entityId), teacherid: null, studentid: null,
-                    date, attendance, type: 'staff', reason: reasonText,
+                    date, ...attStatusField(attendance), type: 'staff', reason: reasonText,
                     admincustomerid: userId, groupid: null,
                     createdat: new Date().toISOString(), updatedat: new Date().toISOString()
                 };
-                await safeAttInsert(saved);
+                await safeAttInsert(payload);
+                saved = { ...payload, attendance, status: attendance };
                 wasUpserted = true;
             }
         } else if (type === 'student') {
@@ -285,22 +267,23 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
             if (ex) {
                 await safeAttUpdate(rowId(ex), {
-                    teacherid: teacherIdOf(student), attendance, reason: reasonText, groupid: groupObjId,
+                    teacherid: teacherIdOf(student), ...attStatusField(attendance), reason: reasonText, groupid: groupObjId,
                     updatedat: new Date().toISOString()
                 });
-                saved = { ...ex, teacherid: teacherIdOf(student), attendance, reason: reasonText, groupid: groupObjId };
+                saved = { ...ex, teacherid: teacherIdOf(student), attendance, status: attendance, reason: reasonText, groupid: groupObjId };
             } else {
-                saved = {
+                const payload = {
                     id: crypto.randomUUID(),
                     studentid: String(entityId),
                     teacherid: teacherIdOf(student) || null,
                     staffid: null,
                     groupid: groupObjId,
-                    date, attendance, type: 'student', reason: reasonText,
+                    date, ...attStatusField(attendance), type: 'student', reason: reasonText,
                     admincustomerid: userId,
                     createdat: new Date().toISOString(), updatedat: new Date().toISOString()
                 };
-                await safeAttInsert(saved);
+                await safeAttInsert(payload);
+                saved = { ...payload, attendance, status: attendance };
                 wasUpserted = true;
             }
         } else {
@@ -446,19 +429,19 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             if (teacherIdOf(att) && teacherMap[String(teacherIdOf(att))]) {
                 const info = teacherMap[String(teacherIdOf(att))];
                 if (info.status !== 'frozen' && info.status !== 'inactive') {
-                    teacherAtt.push({ fullName: info.fullName, phone: info.phone, attendance: att.attendance, reason: att.reason || '' });
+                    teacherAtt.push({ fullName: info.fullName, phone: info.phone, attendance: attStatusOf(att), reason: att.reason || '' });
                 }
             }
             if (studentIdOf(att) && studentMap[String(studentIdOf(att))]) {
                 const info = studentMap[String(studentIdOf(att))];
                 if (info.status !== 'frozen' && info.status !== 'inactive') {
-                    studentAtt.push({ fullName: info.fullName, phone: info.phone, attendance: att.attendance, reason: att.reason || '' });
+                    studentAtt.push({ fullName: info.fullName, phone: info.phone, attendance: attStatusOf(att), reason: att.reason || '' });
                 }
             }
             if (staffIdOf(att) && staffMap[String(staffIdOf(att))]) {
                 const info = staffMap[String(staffIdOf(att))];
                 if (info.status !== 'frozen' && info.status !== 'inactive') {
-                    staffAtt.push({ fullName: info.fullName, phone: info.phone, attendance: att.attendance, reason: att.reason || '' });
+                    staffAtt.push({ fullName: info.fullName, phone: info.phone, attendance: attStatusOf(att), reason: att.reason || '' });
                 }
             }
         });
@@ -513,7 +496,15 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             createdat: new Date().toISOString()
         };
 
-        await supabase.from('attendancelocks').insert(lockData);
+        let lockSaved = true;
+        try {
+            await safeLockInsert(lockData);
+        } catch (lockErr) {
+            // Telegram allaqachon yuborilgan — 500 qaytarish qayta yuborishga
+            // olib keladi; xatoni javobda ochiq ko'rsatamiz.
+            lockSaved = false;
+            console.error('❌ Attendance lock saqlanmadi:', lockErr.message);
+        }
 
         if (!groupResult.success || personalResult.failed > 0) {
             await supabase.from('notifications').insert({
@@ -532,6 +523,7 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             success: true,
             message: 'Davomat yuborildi va muzlatildi!',
             lock: { date, lockType, lockedAt: lockData.lockedat, telegramMessageId: groupResult.messageId },
+            lockSaved,
             stats,
             group: { success: groupResult.success, error: groupResult.error },
             personal: { sent: personalResult.sent, failed: personalResult.failed, total: allAtt2.length }

@@ -10,6 +10,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { decryptToken } = require('../utils/tokenHelpers');
+const { safeLockInsert, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 function pick(obj, ...names) {
     if (!obj) return undefined;
@@ -100,6 +101,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
         const idField = type === 'teachers' ? 'teacherid' : 'staffid';
         const peopleIds = people.map(p => String(rowId(p)));
         const { data: allAtt } = await supabase.from('attendances').select('*').limit(1000);
+        primeAttendanceStatusColumn(allAtt);
         const attendances = peopleIds.length ? (allAtt || []).filter(a => a.date === date && a.type === attendanceType && peopleIds.includes(String(pick(a, idField, idField === 'teacherid' ? 'teacherId' : 'staffId')))) : [];
 
         const peopleList = [];
@@ -122,7 +124,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
                 continue;
             }
 
-            const attStatus = att.attendance || 'not_marked';
+            const attStatus = attStatusOf(att) || 'not_marked';
             if (attStatus === 'present') stats.present++;
             else if (attStatus === 'absent_reason') stats.reason++;
             else if (attStatus === 'absent') stats.absent++;
@@ -162,8 +164,11 @@ router.post('/send', authAdminCustomer, async (req, res) => {
             telegramUsers: telegramUsers || []
         });
 
-        // ❗ TUZATILDI: faqat kichik harfli ustunlar bilan insert
-        await supabase.from('attendancelocks').insert({
+        // Lock yozish: phantom ustunlar safeWrite bilan chetlab o'tiladi;
+        // xato bo'lsa javobda lockSaved:false ko'rsatiladi (telegram ketgan)
+        let lockSaved = true;
+        try {
+        await safeLockInsert({
             id: crypto.randomUUID(),
             admincustomerid: String(userId),
             date: date,
@@ -179,10 +184,15 @@ router.post('/send', authAdminCustomer, async (req, res) => {
                 stats: stats
             }
         });
+        } catch (lockErr) {
+            lockSaved = false;
+            console.error('❌ Attendance lock saqlanmadi:', lockErr.message);
+        }
 
         res.json({
             success: true,
             message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!`,
+            lockSaved,
             lock: {
                 date: date,
                 lockType: lockType,

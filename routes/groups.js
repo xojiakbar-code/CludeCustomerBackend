@@ -15,6 +15,7 @@ const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const telegramBot = require('../telegram-bot');
 const { syncGroupScheduleToStudents } = require('../services/groupScheduleSync');
 const { getTashkentDateStr } = require('../utils/timeHelpers');
+const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, safeAttendanceUpsert, attStatusField, attStatusOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 const STRIPPABLE_OPTIONAL_COLS = new Set([
     'type', 'subject', 'description', 'avatar', 'password', 'teachername'
@@ -717,13 +718,14 @@ router.get('/:id/stats', authAdminCustomer, async (req, res) => {
                 .in('studentid', studentIds)
                 .eq('date', today);
             attendances = data || [];
+            primeAttendanceStatusColumn(attendances);
         }
 
         const stats = {
             totalStudents: studentIds.length,
-            present: attendances.filter(a => a.attendance === 'present').length,
-            absent: attendances.filter(a => a.attendance === 'absent').length,
-            absent_reason: attendances.filter(a => a.attendance === 'absent_reason').length,
+            present: attendances.filter(a => attStatusOf(a) === 'present').length,
+            absent: attendances.filter(a => attStatusOf(a) === 'absent').length,
+            absent_reason: attendances.filter(a => attStatusOf(a) === 'absent_reason').length,
             notMarked: Math.max(0, studentIds.length - attendances.length)
         };
 
@@ -1117,21 +1119,37 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
         });
 
         if (result.success) {
-            await supabase.from('groupattendancelogs').insert({
-                id: crypto.randomUUID(),
-                groupid: String(id),
-                admincustomerid: String(userId),
-                date,
-                attendance,
-                telegramsentat: new Date().toISOString(),
-                telegramresult: {
-                    channel: result.channel,
-                    group: result.group,
-                    students: result.students,
-                    teacher: result.teacher
-                },
-                createdat: new Date().toISOString()
-            });
+            try {
+                await safeWrite({
+                    table: 'groupattendancelogs', op: 'insert',
+                    payload: {
+                        id: crypto.randomUUID(),
+                        groupid: String(id),
+                        admincustomerid: String(userId),
+                        date,
+                        attendance,
+                        telegramsentat: new Date().toISOString(),
+                        telegramresult: {
+                            channel: result.channel,
+                            group: result.group,
+                            students: result.students,
+                            teacher: result.teacher
+                        },
+                        createdat: new Date().toISOString()
+                    },
+                    required: ['id', 'groupid', 'admincustomerid', 'date'],
+                    aliases: {
+                        admincustomerid: ['admin_id', 'admincustomer_id'],
+                        groupid: ['group_id'],
+                        attendance: ['attendances', 'data', 'details', 'snapshot'],
+                        telegramsentat: ['telegram_sent_at'],
+                        telegramresult: ['telegram_result'],
+                        createdat: ['created_at']
+                    }
+                });
+            } catch (logErr) {
+                console.error('❌ groupattendancelogs yozilmadi:', logErr.message);
+            }
 
             return res.json({
                 success: true,
@@ -1201,33 +1219,10 @@ router.get('/:id/attendance/history', authAdminCustomer, async (req, res) => {
 });
 
 
-// Davomat yozish: yo'q ustunni tashlab qayta urinish, boshqa xatoda throw
-const OPTIONAL_ATT_COLS = ['groupid', 'reason', 'createdat', 'updatedat', 'staffid'];
-function missingAttCol(error) {
-    const text = `${error?.message || ''} ${error?.details || ''} ${error?.hint || ''}`;
-    const m = text.match(/'([a-z_]+)' column/i) || text.match(/column [a-z_.]*?([a-z_]+) does not exist/i);
-    return m ? m[1].toLowerCase() : null;
-}
-async function safeAttInsert(payload) {
-    const body = { ...payload };
-    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
-        const { error } = await supabase.from('attendances').insert(body);
-        if (!error) return;
-        const col = missingAttCol(error);
-        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
-        throw error;
-    }
-}
-async function safeAttUpdate(id, payload) {
-    const body = { ...payload };
-    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
-        const { error } = await supabase.from('attendances').update(body).eq('id', String(id));
-        if (!error) return;
-        const col = missingAttCol(error);
-        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
-        throw error;
-    }
-}
+// Davomat yozish: utils/safeWrite ('attendance' ustuni yo'q — holat
+// 'status'ga yoziladi, phantom ustunlar alias/tashlash bilan o'tiladi)
+const safeAttInsert = safeAttendanceInsert;
+const safeAttUpdate = safeAttendanceUpdate;
 
 // ============================================================
 // POST /api/groups/:id/attendance/save — guruh davomatini saqlash
@@ -1292,20 +1287,25 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
                     .eq('type', 'student')
                     .is('groupid', null);
 
-                const { error: upErr } = await supabase.from('attendances').upsert({
-                    id: crypto.randomUUID(),
-                    studentid: String(studentId),
-                    teacherid: pick(student, 'teacherid', 'teacherId') || null,
-                    staffid: null,
-                    groupid: String(id),
-                    date,
-                    attendance: status,
-                    type: 'student',
-                    reason: (status === 'absent_reason' && reason) ? String(reason).trim() : '',
-                    admincustomerid: String(userId),
-                    updatedat: new Date().toISOString(),
-                    createdat: new Date().toISOString()
-                }, { onConflict: 'studentid,date,type,groupid' });
+                let upErr = null;
+                try {
+                    await safeAttendanceUpsert({
+                        id: crypto.randomUUID(),
+                        studentid: String(studentId),
+                        teacherid: pick(student, 'teacherid', 'teacherId') || null,
+                        staffid: null,
+                        groupid: String(id),
+                        date,
+                        ...attStatusField(status),
+                        type: 'student',
+                        reason: (status === 'absent_reason' && reason) ? String(reason).trim() : '',
+                        admincustomerid: String(userId),
+                        updatedat: new Date().toISOString(),
+                        createdat: new Date().toISOString()
+                    }, 'studentid,date,type,groupid');
+                } catch (e) {
+                    upErr = e;
+                }
 
                 if (upErr) {
                     const { data: ex } = await supabase
@@ -1320,7 +1320,7 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
                     if (ex) {
                         await safeAttUpdate(rowId(ex), {
                             teacherid: pick(student, 'teacherid', 'teacherId') || null,
-                            attendance: status,
+                            ...attStatusField(status),
                             reason: (status === 'absent_reason' && reason) ? String(reason).trim() : '',
                             updatedat: new Date().toISOString()
                         });
@@ -1332,7 +1332,7 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
                             staffid: null,
                             groupid: String(id),
                             date,
-                            attendance: status,
+                            ...attStatusField(status),
                             type: 'student',
                             reason: (status === 'absent_reason' && reason) ? String(reason).trim() : '',
                             admincustomerid: String(userId),
