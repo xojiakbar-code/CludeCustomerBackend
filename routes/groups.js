@@ -183,10 +183,19 @@ router.get('/', authAdminCustomer, async (req, res) => {
                 teacherMap[String(rowId(t))] = pick(t, 'fullname', 'fullName');
             });
 
+        const tenantStudents = (allStudents || []).filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId));
         list = list.map(g => {
-            const ids = Array.isArray(g.students) ? g.students : [];
+            const idSet = new Set((Array.isArray(g.students) ? g.students : []).map(String));
+            tenantStudents.forEach(st => {
+                const gids = pick(st, 'groupids', 'groupIds');
+                const gidList = Array.isArray(gids) ? gids.map(String) : (gids ? [String(gids)] : []);
+                if (gidList.includes(String(g.id || g._id))) idSet.add(String(rowId(st)));
+                else if (st.group && g.name && String(st.group).trim() === String(g.name).trim()) idSet.add(String(rowId(st)));
+            });
+            const ids = [...idSet];
             return {
                 ...g,
+                students: ids,
                 studentCount: ids.length,
                 teacherName: (g.teacherId && teacherMap[String(g.teacherId)]) || g.teacherName || "Noma'lum",
                 studentNames: ids.map(sid => studentMap[String(sid)]).filter(Boolean)
@@ -1191,6 +1200,35 @@ router.get('/:id/attendance/history', authAdminCustomer, async (req, res) => {
     }
 });
 
+
+// Davomat yozish: yo'q ustunni tashlab qayta urinish, boshqa xatoda throw
+const OPTIONAL_ATT_COLS = ['groupid', 'reason', 'createdat', 'updatedat', 'staffid'];
+function missingAttCol(error) {
+    const text = `${error?.message || ''} ${error?.details || ''} ${error?.hint || ''}`;
+    const m = text.match(/'([a-z_]+)' column/i) || text.match(/column [a-z_.]*?([a-z_]+) does not exist/i);
+    return m ? m[1].toLowerCase() : null;
+}
+async function safeAttInsert(payload) {
+    const body = { ...payload };
+    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
+        const { error } = await supabase.from('attendances').insert(body);
+        if (!error) return;
+        const col = missingAttCol(error);
+        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
+        throw error;
+    }
+}
+async function safeAttUpdate(id, payload) {
+    const body = { ...payload };
+    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
+        const { error } = await supabase.from('attendances').update(body).eq('id', String(id));
+        if (!error) return;
+        const col = missingAttCol(error);
+        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
+        throw error;
+    }
+}
+
 // ============================================================
 // POST /api/groups/:id/attendance/save — guruh davomatini saqlash
 // ============================================================
@@ -1280,14 +1318,14 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
                         .maybeSingle();
 
                     if (ex) {
-                        await supabase.from('attendances').update({
+                        await safeAttUpdate(rowId(ex), {
                             teacherid: pick(student, 'teacherid', 'teacherId') || null,
                             attendance: status,
                             reason: (status === 'absent_reason' && reason) ? String(reason).trim() : '',
                             updatedat: new Date().toISOString()
-                        }).eq('id', String(rowId(ex)));
+                        });
                     } else {
-                        await supabase.from('attendances').insert({
+                        await safeAttInsert({
                             id: crypto.randomUUID(),
                             studentid: String(studentId),
                             teacherid: pick(student, 'teacherid', 'teacherId') || null,
@@ -1310,6 +1348,13 @@ router.post('/:id/attendance/save', authAdminCustomer, async (req, res) => {
             }
         }
 
+        if (savedCount === 0 && errors.length > 0) {
+            return res.status(500).json({
+                success: false,
+                message: 'Davomat saqlanmadi: ' + errors[0].error,
+                savedCount, errors
+            });
+        }
         res.json({
             success: true,
             message: `✅ ${savedCount} ta o'quvchi davomati saqlandi!`,

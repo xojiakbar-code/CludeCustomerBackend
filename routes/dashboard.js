@@ -114,8 +114,9 @@ async function getTodayAttendanceStats(userId, today) {
         try {
             const { data, error } = await supabase
                 .from('attendances')
-                .select('attendance, status, type, date')
-                .eq('date', today)
+                .select('attendance, type, date')
+                .gte('date', today)
+                .lt('date', new Date(new Date(today + 'T00:00:00Z').getTime() + 86400000).toISOString().split('T')[0])
                 .eq(col, uid)
                 .in('type', ['teacher', 'student', 'staff']);
 
@@ -162,7 +163,7 @@ async function getTodayAttendanceStats(userId, today) {
     }
 
     (attList || []).forEach(s => {
-        const key = s.attendance || s.status || 'present';
+        const key = s.attendance || 'present';
         attendanceMap[key] = (attendanceMap[key] || 0) + 1;
     });
 
@@ -238,8 +239,8 @@ router.get('/stats', authAdminCustomer, async (req, res) => {
             countTable('staff', userId).catch(() => 0),
             countTable('teachers', userId).catch(() => 0),
             getStudentStats(userId).catch(() => ({ studentCount: 0, totalXP: 0 })),
-            countTable('groups', userId, { key: 'status', value: 'active' }).catch(() => 0),
-            countTable('payments', userId).catch(() => 0),
+            countTable('groups', userId).catch(() => 0),
+            Promise.all([countTable('payments', userId).catch(() => 0), countTable('staffpayments', userId).catch(() => 0)]).then(([a, b]) => a + b),
             getTodayAttendanceStats(userId, today).catch(() => ({ present: 0, absent_reason: 0, absent: 0 })),
             getUserSubscription(req.user, userId).catch(() => ({
                 type: 'none', status: 'inactive', endDate: null,

@@ -33,6 +33,48 @@ function groupIdOf(row) { return pick(row, 'groupid', 'groupId', 'group_id'); }
 function lockTypeOf(row) { return pick(row, 'locktype', 'lockType'); }
 function tgSettingsOf(user) { return pick(user, 'telegramsettings', 'telegramSettings') || {}; }
 
+
+// Barcha qatorlarni sahifalab olish (PostgREST 1000 qator cap'ini chetlab o'tish)
+async function fetchAllRows(table) {
+    const rows = [];
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+        const { data, error } = await supabase.from(table).select('*').range(from, from + pageSize - 1);
+        if (error) throw error;
+        rows.push(...(data || []));
+        if (!data || data.length < pageSize) break;
+    }
+    return rows;
+}
+// Yo'q ustun xatosida o'sha ustunni tashlab qayta urinish (payments'dagi kabi);
+// boshqa xatoda throw — success soxta bo'lmasligi uchun.
+const OPTIONAL_ATT_COLS = ['groupid', 'reason', 'createdat', 'updatedat', 'staffid'];
+function missingColOf(error) {
+    const text = `${error?.message || ''} ${error?.details || ''} ${error?.hint || ''}`;
+    const m = text.match(/'([a-z_]+)' column/i) || text.match(/column [a-z_.]*?([a-z_]+) does not exist/i);
+    return m ? m[1].toLowerCase() : null;
+}
+async function safeAttInsert(payload) {
+    const body = { ...payload };
+    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
+        const { error } = await supabase.from('attendances').insert(body);
+        if (!error) return;
+        const col = missingColOf(error);
+        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
+        throw error;
+    }
+}
+async function safeAttUpdate(id, payload) {
+    const body = { ...payload };
+    for (let i = 0; i <= OPTIONAL_ATT_COLS.length; i++) {
+        const { error } = await supabase.from('attendances').update(body).eq('id', String(id));
+        if (!error) return;
+        const col = missingColOf(error);
+        if (col && OPTIONAL_ATT_COLS.includes(col) && col in body) { delete body[col]; continue; }
+        throw error;
+    }
+}
+
 // ============================================================
 // GET /api/attendances — barcha davomatlar
 // ============================================================
@@ -42,16 +84,14 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const userId = req.userId;
 
         // ❗ TUZATILDI: hammasini olib JS da filtrlaymiz
-        const [teachersRes, studentsRes, staffRes, allRes] = await Promise.all([
-            supabase.from('teachers').select('*').limit(1000),
-            supabase.from('students').select('*').limit(1000),
-            supabase.from('staff').select('*').limit(1000),
-            supabase.from('attendances').select('*').limit(100000)
+        const [allTeachers, allStudents, allStaff, allAttRows] = await Promise.all([
+            fetchAllRows('teachers'), fetchAllRows('students'),
+            fetchAllRows('staff'), fetchAllRows('attendances')
         ]);
 
-        const teachers = (teachersRes.data || []).filter(t => String(adminVal(t)) === String(userId));
-        const students = (studentsRes.data || []).filter(s => String(adminVal(s)) === String(userId));
-        const staff = (staffRes.data || []).filter(s => String(adminVal(s)) === String(userId));
+        const teachers = allTeachers.filter(t => String(adminVal(t)) === String(userId));
+        const students = allStudents.filter(s => String(adminVal(s)) === String(userId));
+        const staff = allStaff.filter(s => String(adminVal(s)) === String(userId));
 
         const teacherIds = teachers.map(t => String(rowId(t)));
         const studentIds = students.map(s => String(rowId(s)));
@@ -64,7 +104,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         const staffMap = {};
         staff.forEach(s => { staffMap[String(rowId(s))] = pick(s, 'fullname', 'fullName') || ''; });
 
-        let attendances = (allRes.data || []).filter(a => String(adminVal(a)) === String(userId));
+        let attendances = allAttRows.filter(a => String(adminVal(a)) === String(userId));
         if (date) attendances = attendances.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0]);
         else {
             if (dateFrom) attendances = attendances.filter(a => String(a.date).split('T')[0] >= String(dateFrom).split('T')[0]);
@@ -123,7 +163,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         res.json({ success: true, count: attendances.length, data: attendances });
     } catch (error) {
         console.error('❌ Attendance get:', error);
-        res.json({ success: true, count: 0, data: [] });
+        res.status(500).json({ success: false, count: 0, data: [], message: 'Davomat yuklanmadi: ' + error.message });
     }
 });
 
@@ -138,7 +178,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
         const lockType = type === 'student' ? 'students' : (type === 'teacher' ? 'teachers' : 'staff');
 
         // ❗ TUZATILDI: lock tekshiruvi JS da
-        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
         const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
 
         if (lock) {
@@ -179,10 +219,10 @@ router.post('/', authAdminCustomer, async (req, res) => {
                 return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
             }
 
-            const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
-            const ex = (allAtt || []).find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'teacher');
+            const allAtt = await fetchAllRows('attendances');
+            const ex = allAtt.find(a => String(teacherIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'teacher');
             if (ex) {
-                await supabase.from('attendances').update({ attendance, reason: reasonText, updatedat: new Date().toISOString() }).eq('id', String(rowId(ex)));
+                await safeAttUpdate(rowId(ex), { attendance, reason: reasonText, updatedat: new Date().toISOString() });
                 saved = { ...ex, attendance, reason: reasonText };
             } else {
                 saved = {
@@ -192,7 +232,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
                     admincustomerid: userId, groupid: null,
                     createdat: new Date().toISOString(), updatedat: new Date().toISOString()
                 };
-                await supabase.from('attendances').insert(saved);
+                await safeAttInsert(saved);
                 wasUpserted = true;
             }
         } else if (type === 'staff') {
@@ -203,10 +243,10 @@ router.post('/', authAdminCustomer, async (req, res) => {
                 return res.status(403).json({ success: false, message: 'Muzlatilgan uchun davomat belgilash mumkin emas!' });
             }
 
-            const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
-            const ex = (allAtt || []).find(a => String(staffIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'staff');
+            const allAtt = await fetchAllRows('attendances');
+            const ex = allAtt.find(a => String(staffIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'staff');
             if (ex) {
-                await supabase.from('attendances').update({ attendance, reason: reasonText, updatedat: new Date().toISOString() }).eq('id', String(rowId(ex)));
+                await safeAttUpdate(rowId(ex), { attendance, reason: reasonText, updatedat: new Date().toISOString() });
                 saved = { ...ex, attendance, reason: reasonText };
             } else {
                 saved = {
@@ -216,7 +256,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
                     admincustomerid: userId, groupid: null,
                     createdat: new Date().toISOString(), updatedat: new Date().toISOString()
                 };
-                await supabase.from('attendances').insert(saved);
+                await safeAttInsert(saved);
                 wasUpserted = true;
             }
         } else if (type === 'student') {
@@ -233,8 +273,8 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
             const groupObjId = groupId || null;
 
-            const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
-            const exList = (allAtt || []).filter(a => String(studentIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && String(groupIdOf(a) || '') === String(groupObjId || ''));
+            const allAtt = await fetchAllRows('attendances');
+            const exList = allAtt.filter(a => String(studentIdOf(a)) === String(entityId) && String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && String(groupIdOf(a) || '') === String(groupObjId || ''));
             const ex = exList[0];
 
             // Duplikatlarni tozalash (eski logika)
@@ -244,10 +284,10 @@ router.post('/', authAdminCustomer, async (req, res) => {
             }
 
             if (ex) {
-                await supabase.from('attendances').update({
+                await safeAttUpdate(rowId(ex), {
                     teacherid: teacherIdOf(student), attendance, reason: reasonText, groupid: groupObjId,
                     updatedat: new Date().toISOString()
-                }).eq('id', String(rowId(ex)));
+                });
                 saved = { ...ex, teacherid: teacherIdOf(student), attendance, reason: reasonText, groupid: groupObjId };
             } else {
                 saved = {
@@ -260,7 +300,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
                     admincustomerid: userId,
                     createdat: new Date().toISOString(), updatedat: new Date().toISOString()
                 };
-                await supabase.from('attendances').insert(saved);
+                await safeAttInsert(saved);
                 wasUpserted = true;
             }
         } else {
@@ -290,7 +330,7 @@ router.get('/lock-status', authAdminCustomer, async (req, res) => {
         if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
 
-        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
         const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
 
         res.json({
@@ -325,7 +365,7 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
 
-        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
         const existingLock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
 
         if (existingLock) {
@@ -374,12 +414,12 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
         staff.forEach(s => { staffMap[String(rowId(s))] = { fullName: pick(s, 'fullname', 'fullName'), phone: s.phone, status: s.status }; });
 
         // Davomatlarni olish
-        const { data: allAtt } = await supabase.from('attendances').select('*').limit(5000);
+        const allAtt = await fetchAllRows('attendances');
         let attendances = [];
         if (lockType === 'students') {
-            attendances = (allAtt || []).filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && students.map(s => String(rowId(s))).includes(String(studentIdOf(a))));
+            attendances = allAtt.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (a.type || '') === 'student' && students.map(s => String(rowId(s))).includes(String(studentIdOf(a))));
         } else {
-            attendances = (allAtt || []).filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (
+            attendances = allAtt.filter(a => String(a.date).split('T')[0] === String(date).split('T')[0] && (
                 ((a.type || '') === 'teacher' && teachers.map(t => String(rowId(t))).includes(String(teacherIdOf(a)))) ||
                 ((a.type || '') === 'staff' && staff.map(s => String(rowId(s))).includes(String(staffIdOf(a))))
             ));
@@ -473,7 +513,7 @@ router.post('/send-to-telegram', authAdminCustomer, async (req, res) => {
             createdat: new Date().toISOString()
         };
 
-        await supabase.from('attendance_locks').insert(lockData);
+        await supabase.from('attendancelocks').insert(lockData);
 
         if (!groupResult.success || personalResult.failed > 0) {
             await supabase.from('notifications').insert({
@@ -514,7 +554,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         if (!date) return res.status(400).json({ success: false, message: 'Sana majburiy!' });
         if (!['students', 'staff', 'teachers'].includes(lockType)) return res.status(400).json({ success: false, message: 'Noto\'g\'ri lockType!' });
 
-        const { data: allLocks } = await supabase.from('attendance_locks').select('*').limit(500);
+        const { data: allLocks } = await supabase.from('attendancelocks').select('*').limit(500);
         const lock = (allLocks || []).find(l => String(adminVal(l)) === String(userId) && String(l.date).split('T')[0] === String(date).split('T')[0] && String(lockTypeOf(l)) === lockType);
 
         if (!lock) return res.status(404).json({ success: false, message: 'Bu kun uchun lock topilmadi!' });
@@ -551,7 +591,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
             blockedCount = personalResult.blocked;
         }
 
-        await supabase.from('attendance_locks').delete().eq('id', String(rowId(lock)));
+        await supabase.from('attendancelocks').delete().eq('id', String(rowId(lock)));
 
         let message = '✅ Tahrirlash uchun ochildi.';
         const details = [];

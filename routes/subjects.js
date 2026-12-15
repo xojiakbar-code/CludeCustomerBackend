@@ -267,7 +267,7 @@ function normalizeSubjectOutput(s, teacherMap = {}, countMap = {}) {
         teacherid: tid,
         teacherId: tid,
         teacherName: tid ? (teacherMap[tid] || null) : null,
-        studentCount: tid ? (countMap[tid] || 0) : 0,
+        studentCount: countMap[String(s.name || '').trim().toLowerCase()] || 0,
         category: s.category || getSubjectCategory(s.name),
         createdAt: pick(s, ...CREATED_COLS) || null,
         updatedAt: pick(s, ...UPDATED_COLS) || null
@@ -314,12 +314,26 @@ router.get('/', authAdminCustomer, async (req, res) => {
             teacherMap[String(rowId(t))] = pick(t, 'fullname', 'fullName') || '';
         });
 
+        // O'quvchilar soni fan nomi bo'yicha: studentlessons.subject + students.subject
+        const countSets = {};
+        const addCount = (subjectName, studentId) => {
+            const k = String(subjectName || '').trim().toLowerCase();
+            if (!k || !studentId) return;
+            (countSets[k] = countSets[k] || new Set()).add(String(studentId));
+        };
+        const { data: allLessons } = await supabase.from('studentlessons').select('*').limit(5000);
+        (allLessons || []).filter(l => {
+            const owner = adminVal(l);
+            return owner === undefined || String(owner) === String(userId);
+        }).forEach(l => addCount(l.subject, pick(l, 'studentid', 'studentId')));
         const { data: allStudents } = await supabase.from('students').select('*').limit(1000);
-        const countMap = {};
         (allStudents || []).filter(s => String(adminVal(s)) === String(userId)).forEach(s => {
-            const k = String(teacherIdOf(s));
-            if (k && k !== 'null' && k !== 'undefined') countMap[k] = (countMap[k] || 0) + 1;
+            addCount(s.subject, rowId(s));
+            const subs = pick(s, 'subjects');
+            if (Array.isArray(subs)) subs.forEach(n => addCount(typeof n === 'string' ? n : n?.name, rowId(s)));
         });
+        const countMap = {};
+        Object.entries(countSets).forEach(([k, set]) => { countMap[k] = set.size; });
 
         const list = subjects.map(s => normalizeSubjectOutput(s, teacherMap, countMap));
 

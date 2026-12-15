@@ -147,7 +147,7 @@ router.post('/login', authLimiter, async (req, res) => {
 // GET /api/auth/me
 // ─────────────────────────────────────────────────────────────
 router.get('/me', authAdminCustomer, async (req, res) => {
-    res.json({ success: true, user: req.user });
+    res.json({ success: true, user: outUser(req.user) });
 });
 
 // ─────────────────────────────────────────────────────────────
