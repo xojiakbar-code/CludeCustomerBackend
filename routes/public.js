@@ -25,7 +25,7 @@ router.get('/', (req, res) => {
     res.json({
         success: true,
         message: '✅ Clude CRM v1.0 API',
-        version: '9.0.0',
+        version: '1.0.0',
         features: [
             'groups',
             'bot-registration',

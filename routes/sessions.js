@@ -82,7 +82,12 @@ router.get('/sessions', authAdminCustomer, async (req, res) => {
 
         const currentSession = {
             id: 'current',
-            deviceName: req.headers['user-agent']?.split('(')[0]?.trim() || 'Bu qurilma',
+            deviceName: (() => {
+                const ua = req.headers['user-agent'] || '';
+                const browser = getBrowser(ua);
+                const type = getDeviceType(ua);
+                return browser && browser !== 'Noma\'lum' ? `${browser} (${type})` : 'Bu qurilma';
+            })(),
             deviceType: getDeviceType(req.headers['user-agent'] || ''),
             browser: getBrowser(req.headers['user-agent'] || ''),
             ip: req.ip || req.connection.remoteAddress || 'Noma\'lum',

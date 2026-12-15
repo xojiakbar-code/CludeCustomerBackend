@@ -1,6 +1,6 @@
 {
   "name": "admin-customer-backend",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "description": "Admin Customer Backend API - High Performance with Cloudflare R2 + Telegram Bot (Multi-bot + Lesson Notifications)",
   "main": "server.js",
   "scripts": {
