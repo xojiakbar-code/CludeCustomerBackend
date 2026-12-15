@@ -86,6 +86,8 @@ async function getAdminSettings(userId) {
                     botTokenSet: !!encToken,
                     botPasswordSet: !!s[K('BotPassword')],
                     channelId: s[K('ChannelId')] || '',
+                    channelType: s[K('ChannelType')] === 'group' ? 'group' : 'channel',
+                    channelTitle: s[K('ChannelTitle')] || '',
                     botUsername: s[K('BotUsername')] || '',
                     botName: s[K('BotName')] || '',
                     verified: s[K('Verified')] === true
@@ -106,11 +108,12 @@ async function getAdminSettings(userId) {
 
             const { s } = await getAdminSettings(req.userId);
 
-            // Token bo'sh kelsa — saqlangan eskisi ishlatiladi (tahrirlashda token o'zgartirilmasa)
+            // Token bo'sh/maskalangan kelsa — saqlangan eskisi ishlatiladi
             let token = String(body.botToken || '').trim();
-            if (!token && s[K('BotToken')]) token = decryptToken(s[K('BotToken')]) || '';
+            if ((!token || token.includes('...') || token.includes('•')) && s[K('BotToken')]) token = decryptToken(s[K('BotToken')]) || '';
 
             const channel = normalizeChannelId(body.channelId);
+            const channelType = body.channelType === 'group' ? 'group' : 'channel';
             const pass = String(body.botPassword || '').trim();
 
             if (!token) {
@@ -154,6 +157,7 @@ async function getAdminSettings(userId) {
                 [K('BotToken')]: encryptToken(token),
                 [K('BotTokenHash')]: hashToken(token),
                 [K('ChannelId')]: channel,
+                [K('ChannelType')]: channelType,
                 [K('BotUsername')]: adminCheck.botUsername,
                 [K('BotName')]: adminCheck.botName,
                 [K('BotId')]: adminCheck.botId,
@@ -180,6 +184,7 @@ async function getAdminSettings(userId) {
                     botUsername: adminCheck.botUsername,
                     botName: adminCheck.botName,
                     channelId: channel,
+                    channelType,
                     channelTitle: adminCheck.channelTitle,
                     verified: true,
                     botPasswordSet: pass ? true : !!s[K('BotPassword')],
@@ -188,6 +193,76 @@ async function getAdminSettings(userId) {
             });
         } catch (error) {
             console.error(`❌ PUT ${type}-bot xatosi:`, error);
+            res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        }
+    });
+
+    // ─────────────────────────────────────────────────────────
+    // POST /api/settings/{teacher,staff}-bot/verify
+    // Saqlashdan OLDIN tekshirish: token getMe, kanal/guruh
+    // getChat + bot adminligi. Hech narsa saqlanmaydi.
+    // ─────────────────────────────────────────────────────────
+    router.post(`${route}/verify`, authAdminCustomer, async (req, res) => {
+        try {
+            const body = req.body || {};
+            const { s } = await getAdminSettings(req.userId);
+
+            let token = String(body.botToken || '').trim();
+            if ((!token || token.includes('...') || token.includes('•')) && s[K('BotToken')]) {
+                token = decryptToken(s[K('BotToken')]) || '';
+            }
+            if (!token) {
+                return res.status(400).json({ success: false, message: 'Bot token kiritilishi shart!' });
+            }
+
+            const channel = normalizeChannelId(body.channelId);
+            if (body.channelId && !channel) {
+                return res.status(400).json({ success: false, message: 'Kanal/Guruh ID noto\'g\'ri format! Misol: -1001234567890 yoki @kanal_nomi' });
+            }
+            const channelType = body.channelType === 'group' ? 'group' : 'channel';
+
+            if (!channel) {
+                const verify = await telegramBot.verifyBotToken(token);
+                if (!verify.success) {
+                    return res.status(400).json({ success: false, message: '❌ Bot token noto\'g\'ri! @BotFather dan olingan tokenni tekshiring.' });
+                }
+                return res.json({
+                    success: true,
+                    message: `✅ Tekshirildi! Bot: @${verify.botUsername}. Kanal/Guruh ID kiritilmadi (ixtiyoriy) — saqlasangiz bot ulanadi, xabarlar shaxsiy boradi.`,
+                    botUsername: verify.botUsername,
+                    botName: verify.botName,
+                    channelId: '',
+                    channelType
+                });
+            }
+
+            const adminCheck = await telegramBot.checkBotIsAdmin(token, channel);
+            if (!adminCheck.success) {
+                return res.status(400).json({
+                    success: false,
+                    message: adminCheck.error,
+                    action: adminCheck.action,
+                    botUsername: adminCheck.botUsername
+                });
+            }
+
+            // Tanlangan tur haqiqiy chat turiga mos kelmasa ogohlantiramiz
+            const actualIsGroup = adminCheck.chatType === 'group' || adminCheck.chatType === 'supergroup';
+            const typeNote = (channelType === 'group') !== actualIsGroup
+                ? ` Eslatma: bu chat aslida ${actualIsGroup ? 'guruh' : 'kanal'} ekan.`
+                : '';
+
+            res.json({
+                success: true,
+                message: `✅ Tekshirildi! Bot: @${adminCheck.botUsername}, ${actualIsGroup ? 'Guruh' : 'Kanal'}: ${adminCheck.channelTitle || channel} (bot admin).${typeNote} Saqlasangiz bot avtomatik ulanadi.`,
+                botUsername: adminCheck.botUsername,
+                botName: adminCheck.botName,
+                channelId: channel,
+                channelType: actualIsGroup ? 'group' : 'channel',
+                channelTitle: adminCheck.channelTitle || ''
+            });
+        } catch (error) {
+            console.error(`❌ POST ${type}-bot/verify xatosi:`, error);
             res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
         }
     });
@@ -208,7 +283,7 @@ async function getAdminSettings(userId) {
                 } catch (e) {}
             }
 
-            const names = ['BotToken', 'BotTokenHash', 'BotPassword', 'ChannelId', 'BotUsername',
+            const names = ['BotToken', 'BotTokenHash', 'BotPassword', 'ChannelId', 'ChannelType', 'BotUsername',
                 'BotName', 'BotId', 'ChannelTitle', 'Verified', 'WebhookUrl', 'WebhookSetAt'];
             names.forEach((n) => { delete s[K(n)]; });
 

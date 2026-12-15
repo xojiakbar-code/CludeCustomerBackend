@@ -10,6 +10,21 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const telegramBot = require('../telegram-bot');
 const { resolveGroupBot, GROUP_BOT_ERROR } = require('../utils/groupBot');
+const { decryptToken } = require('../utils/tokenHelpers');
+
+// Xodimlar davomat boti (Davomat sahifasida sozlanadi,
+// telegramsettings ichida staffBotToken/staffChannelId).
+// Sozlangan bo'lsa xodimlar davomati shu bot orqali ketadi.
+function resolveStaffBot(admin) {
+    let s = admin ? (pick(admin, 'telegramsettings', 'telegramSettings') || {}) : {};
+    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
+    const enc = pick(s, 'staffBotToken', 'staffbottoken');
+    if (!enc) return null;
+    let token = null;
+    try { token = decryptToken(enc); } catch (e) { token = null; }
+    if (!token) return null;
+    return { token, channelId: pick(s, 'staffChannelId', 'staffchannelid') || '' };
+}
 const { safeLockInsert, attStatusOf, attTypeOf, primeAttendanceStatusColumn } = require('../utils/safeWrite');
 
 function pick(obj, ...names) {
@@ -66,17 +81,19 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
-        // Davomat FAQAT Guruhlar panelidagi bot orqali.
+        // Xodimlar: Davomat sahifasidagi xodimlar boti sozlangan bo'lsa
+        // o'sha bot, bo'lmasa Guruhlar panelidagi bot.
         // O'qituvchilar: belgilangan o'qituvchining guruh boti; bo'lmasa birinchi guruh boti.
+        const staffBot = type === 'staff' ? resolveStaffBot(admin) : null;
         let teacherIds = [];
         if (type === 'teachers') {
             const { data: atts } = await supabase.from('attendances').select('*').limit(1000);
             teacherIds = [...new Set((atts || []).filter(a => String(pick(a,'admincustomerid','adminCustomerId')) === String(userId) && String(a.date).split('T')[0] === String(date).split('T')[0] && pick(a,'teacherid','teacherId')).map(a => String(pick(a,'teacherid','teacherId'))))];
         }
-        const groupBot = await resolveGroupBot(supabase, userId, { teacherIds });
-        if (!groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
-        const botToken = groupBot.token;
-        const channelId = groupBot.channelId;
+        const groupBot = staffBot ? null : await resolveGroupBot(supabase, userId, { teacherIds });
+        if (!staffBot && !groupBot) return res.status(400).json({ success: false, message: GROUP_BOT_ERROR, action: 'setup_group_telegram' });
+        const botToken = staffBot ? staffBot.token : groupBot.token;
+        const channelId = staffBot ? staffBot.channelId : groupBot.channelId;
         const usedMainBot = false;
 
         const peopleCollection = type === 'teachers' ? 'teachers' : 'staff';
@@ -190,7 +207,7 @@ router.post('/send', authAdminCustomer, async (req, res) => {
 
         res.json({
             success: true,
-            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + ' (guruh boti orqali)',
+            message: `✅ ${type === 'teachers' ? 'O\'qituvchilar' : 'Xodimlar'} davomati yuborildi!` + (staffBot ? ' (xodimlar boti orqali)' : ' (guruh boti orqali)'),
             lockSaved,
             lock: {
                 date: date,
@@ -249,8 +266,14 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
 
         const admin = await findAdmin(userId);
 
+        // Xabar qaysi bot orqali ketgan bo'lsa o'sha bot o'chira oladi:
+        // xodimlarda avval xodimlar boti, keyin guruh boti sinab ko'riladi.
+        const staffBot = type === 'staff' ? resolveStaffBot(admin) : null;
         const groupBot = await resolveGroupBot(supabase, userId);
-        const encryptedBotToken = groupBot ? groupBot.token : null;
+        const candidateTokens = [...new Set([
+            staffBot ? staffBot.token : null,
+            groupBot ? groupBot.token : null
+        ].filter(Boolean))];
 
         let groupDeleted = false;
         let personalDeleted = 0;
@@ -258,9 +281,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
         let personalAlreadyDeleted = 0;
         let personalBlocked = 0;
 
-        if (encryptedBotToken) {
-            const botToken = encryptedBotToken;
-
+        for (const botToken of candidateTokens) {
             if (botToken) {
                 const tgMsgId = pick(lock, 'telegrammessageid', 'telegramMessageId');
                 const tgChatId = pick(lock, 'telegramchatid', 'telegramChatId');
@@ -271,7 +292,7 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
                             tgChatId,
                             tgMsgId
                         );
-                        groupDeleted = deleteResult.success;
+                        if (deleteResult.success) groupDeleted = true;
                     } catch (err) {
                         console.error('Kanal xabar o\'chirish:', err.message);
                     }
@@ -288,6 +309,8 @@ router.post('/unlock', authAdminCustomer, async (req, res) => {
                     personalAlreadyDeleted = personalResult.alreadyDeleted;
                     personalBlocked = personalResult.blocked;
                 }
+                // Shu bot xabarlarni o'chira oldi — keyingi bot kerak emas
+                if (groupDeleted || personalDeleted > 0) break;
             }
         }
 
