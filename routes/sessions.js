@@ -95,7 +95,7 @@ router.get('/sessions', authAdminCustomer, async (req, res) => {
             lastActive: new Date().toISOString(),
             isCurrent: true, isOfficial: true,
             systemVersion: getSystemVersion(req.headers['user-agent'] || ''),
-            appVersion: 'Clude CRM v1.0',
+            appVersion: 'CludeCRM',
             mac: null
         };
 

@@ -24,7 +24,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 router.get('/', (req, res) => {
     res.json({
         success: true,
-        message: '✅ Clude CRM v1.0 API',
+        message: '✅ CludeCRM API',
         version: '1.0.0',
         features: [
             'groups',

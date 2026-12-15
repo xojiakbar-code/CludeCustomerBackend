@@ -880,7 +880,7 @@ async function sendTestMessage(token, channelId, schoolName) {
     try {
         const testMessage =
             `🧪 *TEST XABAR*\n\n` +
-            `🏫 ${esc(schoolName || 'Clude CRM')}\n` +
+            `🏫 ${esc(schoolName || 'CludeCRM')}\n` +
             `✅ Bot kanalda admin\n` +
             `📅 ${esc(new Date().toLocaleString('uz-UZ', { timeZone: 'Asia/Tashkent' }))}`;
 

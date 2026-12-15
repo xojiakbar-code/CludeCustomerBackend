@@ -53,8 +53,8 @@ function outUser(user) {
         language: user.language || 'uz',
         theme: user.theme || 'auto',
         avatar: user.avatar || null,
-        brandName: pick(user, 'brandname', 'brandName') || 'Clude CRM',
-        brandname: pick(user, 'brandname', 'brandName') || 'Clude CRM',
+        brandName: pick(user, 'brandname', 'brandName') === 'Clude CRM' ? 'CludeCRM' : (pick(user, 'brandname', 'brandName') || 'CludeCRM'),
+        brandname: pick(user, 'brandname', 'brandName') === 'Clude CRM' ? 'CludeCRM' : (pick(user, 'brandname', 'brandName') || 'CludeCRM'),
         logo: user.logo || null
     };
 }
