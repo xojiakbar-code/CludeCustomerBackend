@@ -134,7 +134,7 @@ function outGroup(g) {
 }
 
 // Bitta guruhni topish — admin tekshiruvi bilan
-async function getGroup(id, userId) {
+async function getGroup(id, userId, raw = false) {
     const { data, error } = await supabase
         .from('groups')
         .select('*')
@@ -144,8 +144,75 @@ async function getGroup(id, userId) {
     if (error) throw error;
     if (!data) return null;
     if (String(pick(data, 'admincustomerid', 'adminCustomerId')) !== String(userId)) return null;
-    return outGroup(data);
+    const out = outGroup(data);
+    // Ichki ishlatish uchun (davomat yuborish, webhook, o'chirish) haqiqiy
+    // shifrlangan token kerak — outGroup uni frontend uchun maskalaydi.
+    if (raw && data.telegram) out.telegram = { ...data.telegram };
+    return out;
 }
+
+// Frontend maskalangan token yuborsa ('••••••••' yoki '123456...abcd'),
+// saqlangan token ishlatiladi
+function isMaskedToken(t) {
+    const v = String(t || '');
+    return !v || v.includes('•') || v.includes('...');
+}
+function resolveBotToken(input, group) {
+    if (!isMaskedToken(input)) return String(input).trim();
+    const stored = group?.telegram?.botToken;
+    return stored ? (decryptToken(stored) || '') : '';
+}
+
+// Bot token + chat tekshiruvi (guruh saqlanmagan bo'lsa ham ishlaydi)
+async function verifyTelegramPayload(botToken, channelId) {
+    const botVerify = await telegramBot.verifyBotToken(botToken);
+    if (!botVerify.success) {
+        return { ok: false, status: 400, body: { success: false, message: `❌ Bot Token noto'g'ri!\n\n${botVerify.error || ''}`, action: 'check_token' } };
+    }
+    const adminCheck = await telegramBot.checkBotIsAdmin(botToken, channelId);
+    if (!adminCheck.success) {
+        return { ok: false, status: 400, body: { success: false, message: adminCheck.error, action: adminCheck.action, botUsername: botVerify.botUsername } };
+    }
+    return {
+        ok: true,
+        botVerify, adminCheck,
+        body: {
+            success: true,
+            message: `✅ Bot va chat tekshirildi!\n📱 Bot: @${botVerify.botUsername}\n💬 Chat: ${adminCheck.channelTitle || channelId} (bot admin)`,
+            data: {
+                bot: { id: botVerify.botId, username: botVerify.botUsername, name: botVerify.botName },
+                channel: { id: adminCheck.channelId, title: adminCheck.channelTitle, type: adminCheck.chatType },
+                permissions: {
+                    canPostMessages: adminCheck.canPostMessages,
+                    canEditMessages: adminCheck.canEditMessages,
+                    canDeleteMessages: adminCheck.canDeleteMessages
+                }
+            }
+        }
+    };
+}
+
+// ============================================================
+// POST /api/groups/telegram/verify — guruh hali saqlanmagan bo'lsa ham
+// bot token + kanal/guruh ID ni tekshirish (saqlash shart emas)
+// ============================================================
+router.post('/telegram/verify', authAdminCustomer, async (req, res) => {
+    try {
+        const channelId = normalizeChannelId(req.body.channelId);
+        const botToken = String(req.body.botToken || '').trim();
+        if (!botToken || isMaskedToken(botToken)) {
+            return res.status(400).json({ success: false, message: 'Bot token kiritilishi shart!', action: 'check_token' });
+        }
+        if (!channelId) {
+            return res.status(400).json({ success: false, message: "Kanal yoki guruh ID noto'g'ri! Misol: -1001234567890 yoki @kanal_nomi", action: 'check_channel_id' });
+        }
+        const r = await verifyTelegramPayload(botToken, channelId);
+        return res.status(r.ok ? 200 : r.status).json(r.body);
+    } catch (error) {
+        console.error('❌ Telegram verify (saqlanmagan guruh) xatosi:', error.message);
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
 
 // ============================================================
 // GET /api/groups — barcha guruhlar
@@ -756,59 +823,25 @@ router.post('/:id/telegram/verify', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { botToken } = req.body;
         const channelId = normalizeChannelId(req.body.channelId);
 
-        if (!id) {
-            return res.status(400).json({ success: false, message: 'ID xato!' });
-        }
-
-        if (!botToken || !channelId) {
-            return res.status(400).json({
-                success: false,
-                message: 'Bot token va Kanal/Guruh ID majburiy!'
-            });
-        }
-
-        const group = await getGroup(id, userId);
+        const group = await getGroup(id, userId, true);
         if (!group) {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
 
-        const botVerify = await telegramBot.verifyBotToken(botToken);
-        if (!botVerify.success) {
-            return res.status(400).json({
-                success: false,
-                message: `❌ Bot Token noto'g'ri!\n\n${botVerify.error}`,
-                action: 'check_token'
-            });
+        const botToken = resolveBotToken(req.body.botToken, group);
+        if (!botToken) {
+            return res.status(400).json({ success: false, message: 'Bot token kiritilishi shart!', action: 'check_token' });
+        }
+        if (!channelId) {
+            return res.status(400).json({ success: false, message: "Kanal yoki guruh ID noto'g'ri! Misol: -1001234567890 yoki @kanal_nomi", action: 'check_channel_id' });
         }
 
-        const adminCheck = await telegramBot.checkBotIsAdmin(botToken, channelId);
-        if (!adminCheck.success) {
-            return res.status(400).json({
-                success: false,
-                message: adminCheck.error,
-                action: adminCheck.action,
-                botUsername: botVerify.botUsername
-            });
-        }
-
-        return res.json({
-            success: true,
-            message: '✅ Bot va chat tekshirildi!',
-            data: {
-                bot: { id: botVerify.botId, username: botVerify.botUsername, name: botVerify.botName },
-                channel: { id: adminCheck.channelId, title: adminCheck.channelTitle, type: adminCheck.chatType },
-                permissions: {
-                    canPostMessages: adminCheck.canPostMessages,
-                    canEditMessages: adminCheck.canEditMessages,
-                    canDeleteMessages: adminCheck.canDeleteMessages
-                }
-            }
-        });
+        const r = await verifyTelegramPayload(botToken, channelId);
+        return res.status(r.ok ? 200 : r.status).json(r.body);
     } catch (error) {
-        console.error('❌ Guruh telegram verify xatosi:', error);
+        console.error('❌ Guruh telegram verify xatosi:', error.message);
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
     }
 });
@@ -820,7 +853,7 @@ router.post('/:id/telegram/save', authAdminCustomer, async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.userId;
-        const { botToken, groupId, chatType } = req.body;
+        const { groupId, chatType } = req.body;
         const channelId = normalizeChannelId(req.body.channelId);
 
         if (!id) {
@@ -830,16 +863,22 @@ router.post('/:id/telegram/save', authAdminCustomer, async (req, res) => {
         const targetChannelId = channelId || '';
         const targetGroupId = groupId ? String(groupId).trim() : '';
 
-        if (!botToken || (!targetChannelId && !targetGroupId)) {
+        if ((!targetChannelId && !targetGroupId)) {
             return res.status(400).json({
                 success: false,
                 message: 'Bot token va kamida bitta (Kanal yoki Guruh) ID majburiy!'
             });
         }
 
-        const group = await getGroup(id, userId);
+        const group = await getGroup(id, userId, true);
         if (!group) {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
+        }
+
+        // Maskalangan token kelsa saqlangan token ishlatiladi
+        const botToken = resolveBotToken(req.body.botToken, group);
+        if (!botToken) {
+            return res.status(400).json({ success: false, message: 'Bot token kiritilishi shart!', action: 'check_token' });
         }
 
         const botVerify = await telegramBot.verifyBotToken(botToken);
@@ -952,7 +991,7 @@ router.delete('/:id/telegram', authAdminCustomer, async (req, res) => {
             return res.status(400).json({ success: false, message: 'ID xato!' });
         }
 
-        const group = await getGroup(id, userId);
+        const group = await getGroup(id, userId, true);
         if (!group) {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
@@ -992,7 +1031,7 @@ router.get('/:id/telegram/webhook-status', authAdminCustomer, async (req, res) =
             return res.status(400).json({ success: false, message: 'ID xato!' });
         }
 
-        const group = await getGroup(id, userId);
+        const group = await getGroup(id, userId, true);
         if (!group) {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
@@ -1072,7 +1111,7 @@ router.post('/:id/attendance/send', authAdminCustomer, async (req, res) => {
             }
         }
 
-        const group = await getGroup(id, userId);
+        const group = await getGroup(id, userId, true);
         if (!group) {
             return res.status(404).json({ success: false, message: 'Guruh topilmadi!' });
         }
