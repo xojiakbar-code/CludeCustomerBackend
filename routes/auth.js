@@ -47,8 +47,8 @@ function outUser(user) {
         role: user.role,
         status: user.status,
         subscription: sub,
-        schoolName: pick(user, 'schoolname', 'schoolName') || '',
-        schoolname: pick(user, 'schoolname', 'schoolName') || '',
+        schoolName: pick(user, 'schoolname', 'schoolName', 'school_name', 'centername', 'centerName', 'center_name', 'organizationname', 'organizationName', 'companyname', 'companyName') || '',
+        schoolname: pick(user, 'schoolname', 'schoolName', 'school_name', 'centername', 'centerName', 'center_name', 'organizationname', 'organizationName', 'companyname', 'companyName') || '',
         language: user.language || 'uz',
         theme: user.theme || 'auto',
         avatar: user.avatar || null,
@@ -155,24 +155,30 @@ router.get('/me', authAdminCustomer, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.put('/profile', authAdminCustomer, async (req, res) => {
     try {
-        const { fullName, phone, schoolName, language, theme, brandName } = req.body;
+        const { fullName, phone, language, theme, brandName } = req.body;
+        // Markaz nomi har xil nom bilan kelishi mumkin — hammasi schoolname ga
+        const schoolName = pick(req.body, 'schoolName', 'schoolname', 'centerName', 'organizationName', 'companyName');
         const userId = req.userId;
 
-        // ❗ TUZATILDI: update da kichik harfli nomlar
-        const updateData = {
-            fullname: fullName?.trim(), phone: phone || '',
-            schoolname: schoolName?.trim() || '', language: language || 'uz',
-            theme: theme || 'auto', updatedat: new Date().toISOString()
-        };
-
+        // Faqat yuborilgan maydonlar yangilanadi. Ilgari barcha maydonlar
+        // shartsiz yozilardi: faqat brend nomi saqlanganda schoolname/phone
+        // bo'shga, language/theme standartga qaytib ketardi (markaz nomi
+        // shu sabab yo'qolgan).
+        const updateData = { updatedat: new Date().toISOString() };
+        if (fullName !== undefined) updateData.fullname = String(fullName).trim();
+        if (phone !== undefined) updateData.phone = phone || '';
+        if (schoolName !== undefined) updateData.schoolname = String(schoolName).trim();
+        if (language !== undefined) updateData.language = language || 'uz';
+        if (theme !== undefined) updateData.theme = theme || 'auto';
         if (brandName !== undefined) {
-            updateData.brandname = brandName.trim().substring(0, 18);
+            updateData.brandname = String(brandName).trim().substring(0, 18);
         }
 
-        await supabase
+        const { error } = await supabase
             .from('admincustomers')
             .update(updateData)
             .eq('id', String(userId));
+        if (error) throw error;
 
         const updatedUser = await getUserById(userId);
 
