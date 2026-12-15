@@ -54,8 +54,8 @@ function outPayment(p) {
         studentid: pick(p, 'studentid', 'studentId'),
         teacherId: pick(p, 'teacherid', 'teacherId'),
         teacherid: pick(p, 'teacherid', 'teacherId'),
-        adminCustomerId: pick(p, 'admincustomerid', 'adminCustomerId'),
-        admincustomerid: pick(p, 'admincustomerid', 'adminCustomerId'),
+        adminCustomerId: pick(p, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id'),
+        admincustomerid: pick(p, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id'),
         paymentType: pick(p, 'paymenttype', 'paymentType'),
         paymenttype: pick(p, 'paymenttype', 'paymentType'),
         paymentMethod: pick(p, 'paymentmethod', 'paymentMethod'),
@@ -80,21 +80,21 @@ function outPayment(p) {
 async function getPayment(id, userId) {
     const { data } = await supabase.from('payments').select('*').eq('id', String(id)).maybeSingle();
     if (!data) return null;
-    if (String(pick(data, 'admincustomerid', 'adminCustomerId')) !== String(userId)) return null;
+    if (String(pick(data, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) !== String(userId)) return null;
     return outPayment(data);
 }
 
 async function getTeacher(id, userId) {
     const { data } = await supabase.from('teachers').select('*').eq('id', String(id)).maybeSingle();
     if (!data) return null;
-    if (String(pick(data, 'admincustomerid', 'adminCustomerId')) !== String(userId)) return null;
+    if (String(pick(data, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) !== String(userId)) return null;
     return data;
 }
 
 async function getStudent(id, userId) {
     const { data } = await supabase.from('students').select('*').eq('id', String(id)).maybeSingle();
     if (!data) return null;
-    if (String(pick(data, 'admincustomerid', 'adminCustomerId')) !== String(userId)) return null;
+    if (String(pick(data, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) !== String(userId)) return null;
     return data;
 }
 
@@ -119,8 +119,8 @@ router.get('/', authAdminCustomer, async (req, res) => {
             fetchAllRows(() => supabase.from('payments').select('*').order('id', { ascending: true }))
         ]);
 
-        const teachers = teacherRows.filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId')) === String(userId));
-        const students = studentRows.filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId));
+        const teachers = teacherRows.filter(t => String(pick(t, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) === String(userId));
+        const students = studentRows.filter(s => String(pick(s, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) === String(userId));
 
         const teacherNameMap = {};
         const teacherSubjectMap = {};
@@ -141,7 +141,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         });
 
         let list = paymentRows
-            .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId')) === String(userId))
+            .filter(p => String(pick(p, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id')) === String(userId))
             .map(outPayment);
 
         if (status && status !== 'all') list = list.filter(p => p.status === status);
