@@ -231,6 +231,7 @@ router.get('/stats', authAdminCustomer, async (req, res) => {
             teacherCount,
             studentStats,
             groupCount,
+            paymentCount,
             attendanceStats,
             subscription
         ] = await Promise.all([
@@ -238,6 +239,7 @@ router.get('/stats', authAdminCustomer, async (req, res) => {
             countTable('teachers', userId).catch(() => 0),
             getStudentStats(userId).catch(() => ({ studentCount: 0, totalXP: 0 })),
             countTable('groups', userId, { key: 'status', value: 'active' }).catch(() => 0),
+            countTable('payments', userId).catch(() => 0),
             getTodayAttendanceStats(userId, today).catch(() => ({ present: 0, absent_reason: 0, absent: 0 })),
             getUserSubscription(req.user, userId).catch(() => ({
                 type: 'none', status: 'inactive', endDate: null,
@@ -252,6 +254,7 @@ router.get('/stats', authAdminCustomer, async (req, res) => {
                 teacherCount,
                 studentCount: studentStats.studentCount,
                 groupCount,
+                paymentCount,
                 totalXP: studentStats.totalXP,
                 attendanceStats,
                 subscription
@@ -266,6 +269,7 @@ router.get('/stats', authAdminCustomer, async (req, res) => {
                 teacherCount: 0,
                 studentCount: 0,
                 groupCount: 0,
+                paymentCount: 0,
                 totalXP: 0,
                 attendanceStats: { present: 0, absent_reason: 0, absent: 0 },
                 subscription: {
