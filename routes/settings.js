@@ -271,16 +271,16 @@ router.get('/telegram', authAdminCustomer, async (req, res) => {
     }
 });
 
-// PUT /api/settings/telegram  { botToken?, channelId, enabled? }
+// PUT /api/settings/telegram  { botToken?, channelId? (ixtiyoriy), enabled? }
 router.put('/telegram', authAdminCustomer, async (req, res) => {
     try {
         const body = req.body || {};
         const { admin, s } = await getAdminSettings(req.userId);
         if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
 
+        // Kanal ID ixtiyoriy: bo'sh/missing bo'lsa token-only saqlanadi
         const channel = String(body.channelId || '').trim();
-        if (!channel) return res.status(400).json({ success: false, message: 'Kanal ID majburiy!' });
-        if (!/^-?\d+$/.test(channel)) {
+        if (channel && !/^-?\d+$/.test(channel)) {
             return res.status(400).json({ success: false, message: 'Kanal ID faqat raqamlardan iborat bo\'lsin! Misol: -1001234567890' });
         }
 
@@ -303,9 +303,13 @@ router.put('/telegram', authAdminCustomer, async (req, res) => {
         }
 
         let verified = false;
-        let channelTitle = s.channelTitle || '';
+        let channelTitle = channel ? (s.channelTitle || '') : '';
         let warning = '';
-        if (verify.ok) {
+        if (verify.ok && !channel) {
+            // Token tekshirildi, kanal yo'q — bot ulangan, kanal keyin qo'shilishi mumkin
+            verified = true;
+            warning = 'Bot ulandi, kanal ID kiritilmadi (ixtiyoriy). Kanalga xabar uchun keyinroq Kanal ID qo\'shing.';
+        } else if (verify.ok) {
             const adminCheck = await telegramBot.checkBotIsAdmin(token, channel);
             if (adminCheck.success) {
                 verified = true;
@@ -335,7 +339,9 @@ router.put('/telegram', authAdminCustomer, async (req, res) => {
         res.json({
             success: true,
             verified,
-            message: verified ? '✅ Sozlamalar saqlandi va kanal tekshirildi!' : warning,
+            message: verified
+                ? (channel ? '✅ Sozlamalar saqlandi va kanal tekshirildi!' : warning)
+                : warning,
             verification: {
                 botUsername: newSettings.botUsername || '',
                 channelTitle: newSettings.channelTitle || ''
