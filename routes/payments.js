@@ -40,6 +40,17 @@ function pick(obj, ...names) {
 }
 function rowId(row) { return pick(row, 'id', '_id'); }
 
+// Xato sababini foydalanuvchiga ham ko'rsatamiz (faqat xabar, stack yo'q),
+// aks holda har qanday nosozlik "Server xatosi!" bo'lib qolaveradi.
+function serverError(res, error) {
+    const detail = String((error && error.message) || error || '').slice(0, 300);
+    return res.status(500).json({
+        success: false,
+        message: detail ? `Server xatosi: ${detail}` : 'Server xatosi!',
+        error: detail
+    });
+}
+
 function outPayment(p) {
     if (!p) return null;
     const rawNote = p.note || '';
@@ -186,7 +197,7 @@ router.get('/', authAdminCustomer, async (req, res) => {
         res.json({ success: true, count: list.length, data: list });
     } catch (error) {
         console.error('❌ Payments:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        serverError(res, error);
     }
 });
 
@@ -259,17 +270,24 @@ router.post('/', authAdminCustomer, async (req, res) => {
 
         await safeSupabaseInsert('payments', payment);
 
-        if (finalStatus === 'paid') {
-            await applyPaymentToOldestDebts({
-                adminId: userId,
-                entityType: type === 'teacher_salary' ? 'teacher' : 'student',
-                entityId: type === 'teacher_salary' ? teacherId : studentId,
-                amount: safeAmount,
-                paymentId: payment.id,
-                paidAt: payment.paidat
-            });
-        } else if (finalStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
-            await processDueScheduledPayments(userId);
+        // To'lov yozildi: qarz hisobi xato bersa ham 500 qaytarmaymiz
+        let warning = null;
+        try {
+            if (finalStatus === 'paid') {
+                await applyPaymentToOldestDebts({
+                    adminId: userId,
+                    entityType: type === 'teacher_salary' ? 'teacher' : 'student',
+                    entityId: type === 'teacher_salary' ? teacherId : studentId,
+                    amount: safeAmount,
+                    paymentId: payment.id,
+                    paidAt: payment.paidat
+                });
+            } else if (finalStatus === 'pending' && scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
+                await processDueScheduledPayments(userId);
+            }
+        } catch (e) {
+            console.error('❌ POST /api/payments (qarz hisobi):', e);
+            warning = "To'lov saqlandi, lekin qarz hisobi yangilanmadi: " + (e.message || e);
         }
 
         const fresh = await getPayment(payment.id, userId);
@@ -277,12 +295,13 @@ router.post('/', authAdminCustomer, async (req, res) => {
         res.status(201).json({
             success: true,
             message: 'Yaratildi!',
+            warning,
             data: fresh || outPayment(payment),
             amountInfo: check
         });
     } catch (error) {
         console.error('❌ POST /api/payments:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        serverError(res, error);
     }
 });
 
@@ -361,33 +380,40 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
 
         await safeSupabaseUpdate('payments', id, updateData);
 
-        if (payment.status !== 'paid' && nextStatus === 'paid') {
-            const targetId = pType === 'teacher_salary'
-                ? pick(payment, 'teacherid', 'teacherId')
-                : pick(payment, 'studentid', 'studentId');
+        let warning = null;
+        try {
+            if (payment.status !== 'paid' && nextStatus === 'paid') {
+                const targetId = pType === 'teacher_salary'
+                    ? pick(payment, 'teacherid', 'teacherId')
+                    : pick(payment, 'studentid', 'studentId');
 
-            await applyPaymentToOldestDebts({
-                adminId: userId,
-                entityType: pType === 'teacher_salary' ? 'teacher' : 'student',
-                entityId: targetId,
-                amount: newAmount,
-                paymentId: String(id),
-                paidAt: updateData.paidat || new Date().toISOString()
-            });
-        } else if (nextStatus === 'pending' && updateData.scheduledat && new Date(updateData.scheduledat).getTime() <= Date.now()) {
-            await processDueScheduledPayments(userId);
+                await applyPaymentToOldestDebts({
+                    adminId: userId,
+                    entityType: pType === 'teacher_salary' ? 'teacher' : 'student',
+                    entityId: targetId,
+                    amount: newAmount,
+                    paymentId: String(id),
+                    paidAt: updateData.paidat || new Date().toISOString()
+                });
+            } else if (nextStatus === 'pending' && updateData.scheduledat && new Date(updateData.scheduledat).getTime() <= Date.now()) {
+                await processDueScheduledPayments(userId);
+            }
+        } catch (e) {
+            console.error('❌ PUT /api/payments/:id (qarz hisobi):', e);
+            warning = "To'lov yangilandi, lekin qarz hisobi yangilanmadi: " + (e.message || e);
         }
 
         const updated = await getPayment(id, userId);
         res.json({
             success: true,
             message: 'Yangilandi!',
+            warning,
             data: updated,
             amountInfo: check
         });
     } catch (error) {
         console.error('❌ PUT /api/payments/:id:', error);
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        serverError(res, error);
     }
 });
 
@@ -410,7 +436,7 @@ router.delete('/:id', authAdminCustomer, async (req, res) => {
         await supabase.from('payments').delete().eq('id', String(id));
         res.json({ success: true, message: 'O\'chirildi!' });
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+        serverError(res, error);
     }
 });
 

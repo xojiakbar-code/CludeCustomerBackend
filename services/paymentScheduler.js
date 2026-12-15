@@ -137,8 +137,8 @@ function evaluateAmountAgainstProfile(paidAmount, expectedAmount) {
 }
 
 function extractMissingColumn(error) {
-    if (!error || !error.message) return null;
-    const msg = String(error.message);
+    if (!error) return null;
+    const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`;
     const m1 = msg.match(/Could not find the '([^']+)' column/i);
     if (m1 && m1[1]) return m1[1];
     const m2 = msg.match(/column "([^"]+)" of relation/i);
@@ -146,19 +146,31 @@ function extractMissingColumn(error) {
     return null;
 }
 
+// payments jadvalida bo'lmasligi mumkin bo'lgan ustunlar: xato bersa
+// o'sha ustunni tashlab qayta urinamiz. 'category' shu ro'yxatda
+// bo'lmagani uchun POST /api/payments har doim 500 qaytarardi
+// (jadvalda category ustuni yo'q bo'lsa insert butunlay yiqiladi).
 const OPTIONAL_PAYMENT_COLS = new Set([
     'scheduledat',
     'expectedamount',
     'amountcheck',
     'amountdiff',
-    'executedat'
+    'executedat',
+    'category',
+    'month',
+    'paymentmethod',
+    'paymenttype',
+    'note',
+    'paidat',
+    'createdat',
+    'updatedat'
 ]);
 
 async function safeSupabaseInsert(table, row) {
     const payload = { ...row };
     let usedNoteFallback = false;
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i <= OPTIONAL_PAYMENT_COLS.size + 1; i++) {
         const { error } = await supabase.from(table).insert(payload);
         if (!error) return { ok: true, usedNoteFallback };
 
@@ -181,7 +193,7 @@ async function safeSupabaseInsert(table, row) {
 async function safeSupabaseUpdate(table, id, patch) {
     const payload = { ...patch };
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i <= OPTIONAL_PAYMENT_COLS.size + 1; i++) {
         const { error } = await supabase.from(table).update(payload).eq('id', String(id));
         if (!error) return { ok: true };
 
@@ -203,7 +215,7 @@ async function safeSupabaseUpdate(table, id, patch) {
 async function safeClaimPendingPayment(table, id, patch) {
     const payload = { ...patch };
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i <= OPTIONAL_PAYMENT_COLS.size + 1; i++) {
         const { data, error } = await supabase
             .from(table)
             .update(payload)

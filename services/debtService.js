@@ -174,12 +174,13 @@ function extractMissingColumn(error) {
 
 const OPTIONAL_PAYMENT_SCHEDULE_COLS = new Set([
     'paymenttype', 'paymentamount', 'paymentstartdate', 'paymentanchor', 'nextpaymentdate',
-    'scheduledat', 'expectedamount', 'amountcheck', 'amountdiff', 'executedat', 'periodlabel'
+    'scheduledat', 'expectedamount', 'amountcheck', 'amountdiff', 'executedat', 'periodlabel',
+    'category', 'month', 'paymentmethod', 'note', 'paidat', 'createdat', 'updatedat'
 ]);
 
 async function safeUpdateRow(table, id, patch) {
     const payload = { ...patch };
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i <= OPTIONAL_PAYMENT_SCHEDULE_COLS.size + 1; i++) {
         const { error } = await supabase.from(table).update(payload).eq('id', String(id));
         if (!error) return { ok: true };
         const missingCol = extractMissingColumn(error);
@@ -197,7 +198,7 @@ async function safeUpdateRow(table, id, patch) {
 
 async function safeInsertRow(table, row) {
     const payload = { ...row };
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i <= OPTIONAL_PAYMENT_SCHEDULE_COLS.size + 1; i++) {
         const { error } = await supabase.from(table).insert(payload);
         if (!error) return { ok: true };
         if (String(error.code) === '23505') return { ok: true, duplicate: true };
