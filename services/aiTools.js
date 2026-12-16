@@ -1,0 +1,288 @@
+// AI agent CRM vositalari — barchasi tenant (admincustomerid) bilan cheklangan.
+// Yozish vositalari routes/ai.js da tasdiqlashdan keyin chaqiriladi.
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const { supabase } = require('../config/supabase');
+const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, attTypeOf } = require('../utils/safeWrite');
+const { buildPaymentScheduleFields, applyPaymentToOldestDebts, getDebtsSummaryMap } = require('./debtService');
+
+const pick = (o, ...n) => { for (const k of n) if (o && o[k] !== undefined && o[k] !== null) return o[k]; return undefined; };
+const rowId = r => pick(r, 'id', '_id');
+const adminOf = r => pick(r, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id');
+const money = v => { const n = Number(String(v ?? '').replace(/[^\d.-]/g, '')); return isNaN(n) ? 0 : Math.round(n); };
+const fmt = n => money(n).toLocaleString('ru-RU').replace(/,/g, ' ') + " so'm";
+const todayTashkent = () => new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10);
+
+async function fetchTenant(table, userId, limit = 2000) {
+  const { data, error } = await supabase.from(table).select('*').limit(limit);
+  if (error) throw new Error(table + ': ' + error.message);
+  return (data || []).filter(r => { const a = adminOf(r); return a !== undefined && String(a) === String(userId); });
+}
+async function fetchAll(table, limit = 2000) {
+  const { data, error } = await supabase.from(table).select('*').limit(limit);
+  if (error) return [];
+  return data || [];
+}
+function clean(r, extra = {}) {
+  if (!r) return null;
+  const c = { ...r, ...extra };
+  delete c.password; delete c.telegram; delete c.avatar; delete c.location;
+  c.id = String(rowId(r));
+  return c;
+}
+const nameOf = r => pick(r, 'fullname', 'fullName', 'name') || '';
+function match(rows, q) {
+  if (!q) return rows;
+  const s = String(q).toLowerCase();
+  return rows.filter(r => JSON.stringify([nameOf(r), r.phone, r.email, r.subject, r.position, r.name]).toLowerCase().includes(s));
+}
+async function findOne(table, userId, idOrName, label) {
+  const rows = await fetchTenant(table, userId);
+  let row = rows.find(r => String(rowId(r)) === String(idOrName));
+  if (!row) { const m = match(rows, idOrName); if (m.length === 1) row = m[0]; else if (m.length > 1) throw new Error(`${label} bir nechta topildi: ${m.map(nameOf).join(', ')}. Aniqroq ayting.`); }
+  if (!row) throw new Error(`${label} topilmadi: ${idOrName}`);
+  return row;
+}
+const briefPerson = r => ({ id: String(rowId(r)), ism: nameOf(r), telefon: r.phone || '', email: r.email || '', fan: r.subject || undefined, lavozim: r.position || undefined, holat: r.status || 'active', summa: money(pick(r, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment', 'salary')) || undefined });
+const briefGroup = r => ({ id: String(rowId(r)), nom: r.name, fan: r.subject || '', oqituvchi: pick(r, 'teachername', 'teacherName') || '', oquvchilar: Array.isArray(r.students) ? r.students.length : 0, holat: r.status || 'active' });
+
+async function allPayments(userId) {
+  const [pays, staffPays] = await Promise.all([fetchTenant('payments', userId), fetchAll('staffpayments')]);
+  const staff = await fetchTenant('staff', userId);
+  const staffIds = new Set(staff.map(s => String(rowId(s))));
+  const seen = new Set(pays.map(p => String(rowId(p))));
+  const extra = staffPays.filter(p => staffIds.has(String(pick(p, 'staffid', 'staffId'))) && !seen.has(String(rowId(p))))
+    .map(p => ({ ...p, paymenttype: 'staff_salary', _staff: true }));
+  return [...pays, ...extra];
+}
+const payDate = p => pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt');
+function inPeriod(p, from, to) { const d = String(payDate(p) || '').slice(0, 10); return (!from || d >= from) && (!to || d <= to); }
+function sums(pays) {
+  let daromad = 0, zarar = 0;
+  for (const p of pays) {
+    if (p.status !== 'paid') continue;
+    const t = pick(p, 'paymenttype', 'paymentType') || 'student_fee';
+    if (t === 'student_fee' || t === 'other_income') daromad += money(p.amount);
+    else if (t === 'teacher_salary' || t === 'staff_salary') zarar += money(p.amount);
+  }
+  return { daromad, zarar, sofFoyda: daromad - zarar };
+}
+function periodRange(period, from, to) {
+  const today = todayTashkent();
+  if (period === 'today') return [today, today];
+  if (period === 'week') return [new Date(Date.now() + 5 * 3600e3 - 6 * 86400e3).toISOString().slice(0, 10), today];
+  if (period === 'month') return [today.slice(0, 8) + '01', today];
+  if (period === 'custom') return [from || null, to || null];
+  return [null, null];
+}
+
+const S = (props, required = []) => ({ type: 'object', properties: props, required });
+const str = d => ({ type: 'string', description: d });
+const num = d => ({ type: 'number', description: d });
+
+const TOOLS = [
+  { name: 'plan', write: false, label: 'Reja tuzayapman', source: 'AI agent', description: 'Har bir vazifa boshida birinchi chaqir: bajariladigan qadamlar rejasi.', schema: S({ steps: { type: 'array', items: { type: 'string' }, description: 'Qadamlar ro\'yxati (o\'zbekcha, qisqa)' } }, ['steps']) },
+  { name: 'dashboard_summary', label: 'Umumiy holatni tekshiryapman', source: 'Dashboard', description: 'O\'quvchi/o\'qituvchi/xodim/guruh soni, daromad, zarar, qarz.', schema: S({}) },
+  { name: 'search_students', label: 'O\'quvchilar bazasidan qidiryapman', source: 'O\'quvchilar', description: 'O\'quvchilarni ism/telefon bo\'yicha qidirish (bo\'sh = hammasi).', schema: S({ query: str('Qidiruv matni') }) },
+  { name: 'search_teachers', label: 'O\'qituvchilar bazasidan qidiryapman', source: 'O\'qituvchilar', description: 'O\'qituvchilarni qidirish.', schema: S({ query: str('Qidiruv') }) },
+  { name: 'search_staff', label: 'Xodimlar bazasidan qidiryapman', source: 'Xodimlar', description: 'Xodimlarni qidirish.', schema: S({ query: str('Qidiruv') }) },
+  { name: 'search_groups', label: 'Guruhlar bazasidan qidiryapman', source: 'Guruhlar', description: 'Guruhlarni qidirish.', schema: S({ query: str('Qidiruv') }) },
+  { name: 'search_subjects', label: 'Fanlar bazasidan qidiryapman', source: 'Fanlar', description: 'Fanlarni qidirish.', schema: S({ query: str('Qidiruv') }) },
+  { name: 'get_profile', label: 'Profilni ochayapman', source: 'CRM profili', description: 'Bitta o\'quvchi/o\'qituvchi/xodim/guruh profili (id yoki ism).', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
+  { name: 'list_payments', label: 'To\'lovlar bo\'limidan hisoblayapman', source: 'To\'lovlar', description: 'To\'lovlar ro\'yxati filtr bilan.', schema: S({ period: { type: 'string', enum: ['today', 'week', 'month', 'all', 'custom'] }, from: str('YYYY-MM-DD'), to: str('YYYY-MM-DD'), type: { type: 'string', enum: ['student_fee', 'teacher_salary', 'staff_salary', 'other_income'] }, limit: num('Maks yozuv (default 30)') }) },
+  { name: 'reports_summary', label: 'Hisobotlardan hisoblayapman', source: 'Hisobotlar', description: 'Daromad, zarar, sof foyda davr bo\'yicha.', schema: S({ period: { type: 'string', enum: ['today', 'week', 'month', 'all', 'custom'] }, from: str('YYYY-MM-DD'), to: str('YYYY-MM-DD') }) },
+  { name: 'list_debtors', label: 'Qarzdorlarni tekshiryapman', source: 'Qarzlar', description: 'Qarzdorlar ro\'yxati summa va muddat bilan.', schema: S({}) },
+  { name: 'attendance_by_date', label: 'Davomatni tekshiryapman', source: 'Davomat', description: 'Sana bo\'yicha davomat (default bugun).', schema: S({ date: str('YYYY-MM-DD') }) },
+  { name: 'list_notifications', label: 'Bildirishnomalarni tekshiryapman', source: 'Bildirishnomalar', description: 'Oxirgi bildirishnomalar.', schema: S({ limit: num('Soni') }) },
+  { name: 'group_fill', label: 'Guruhlar to\'lishini tekshiryapman', source: 'Guruhlar', description: 'Har guruhda nechta o\'quvchi.', schema: S({}) },
+  // WRITE — tasdiqlash kerak
+  { name: 'add_student', write: true, label: 'Yangi o\'quvchi qo\'shayapman', source: 'O\'quvchilar', description: 'Yangi o\'quvchi. teacherIdOrName va monthlyPayment majburiy.', schema: S({ fullName: str('F.I.SH'), teacherIdOrName: str('O\'qituvchi id/ismi'), monthlyPayment: num('Oylik to\'lov so\'m'), phone: str('Telefon'), email: str('Email'), password: str('Parol (bo\'sh bo\'lsa avtomatik)') }, ['fullName', 'teacherIdOrName', 'monthlyPayment']) },
+  { name: 'add_teacher', write: true, label: 'Yangi o\'qituvchi qo\'shayapman', source: 'O\'qituvchilar', description: 'Yangi o\'qituvchi.', schema: S({ fullName: str('F.I.SH'), subject: str('Fan'), salary: num('Oylik maosh'), phone: str('Telefon'), email: str('Email') }, ['fullName']) },
+  { name: 'add_staff', write: true, label: 'Yangi xodim qo\'shayapman', source: 'Xodimlar', description: 'Yangi xodim.', schema: S({ fullName: str('F.I.SH'), position: str('Lavozim'), salary: num('Maosh'), phone: str('Telefon') }, ['fullName', 'position', 'salary']) },
+  { name: 'add_group', write: true, label: 'Yangi guruh ochayapman', source: 'Guruhlar', description: 'Yangi guruh.', schema: S({ name: str('Guruh nomi'), subject: str('Fan'), teacherIdOrName: str('O\'qituvchi') }, ['name']) },
+  { name: 'add_subject', write: true, label: 'Yangi fan qo\'shayapman', source: 'Fanlar', description: 'Yangi fan.', schema: S({ name: str('Fan nomi'), price: num('Narxi') }, ['name']) },
+  { name: 'edit_record', write: true, label: 'Yozuvni tahrirlayapman', source: 'CRM', description: 'O\'quvchi/o\'qituvchi/xodim/guruh asosiy maydonlarini tahrirlash.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism'), fullName: str('Yangi ism'), phone: str('Telefon'), email: str('Email'), subject: str('Fan'), position: str('Lavozim'), amount: num('Oylik to\'lov/maosh'), status: str('active/inactive/frozen'), name: str('Guruh nomi') }, ['kind', 'idOrName']) },
+  { name: 'add_payment', write: true, label: 'To\'lov yozayapman', source: 'To\'lovlar', description: 'To\'lov qo\'shish: student_fee (o\'quvchi), teacher_salary, staff_salary, other_income (boshqa daromad).', schema: S({ type: { type: 'string', enum: ['student_fee', 'teacher_salary', 'staff_salary', 'other_income'] }, personIdOrName: str('Shaxs id/ismi (other_income da kerak emas)'), amount: num('Summa so\'m'), method: str('cash/click/payme/paynet/uzum/uzcard/humo/visa/mastercard/applepay/googlepay/other'), note: str('Izoh') }, ['type', 'amount']) },
+  { name: 'mark_attendance', write: true, label: 'Davomat belgilayapman', source: 'Davomat', description: 'Davomat: present=keldi, absent=kelmadi, absent_reason=sababli.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff'] }, personIdOrName: str('Shaxs'), status: { type: 'string', enum: ['present', 'absent', 'absent_reason'] }, date: str('YYYY-MM-DD, default bugun'), reason: str('Sabab') }, ['kind', 'personIdOrName', 'status']) },
+  { name: 'add_notification', write: true, label: 'Bildirishnoma yozayapman', source: 'Bildirishnomalar', description: 'O\'ziga bildirishnoma qo\'shish.', schema: S({ title: str('Sarlavha'), message: str('Matn') }, ['title', 'message']) },
+  { name: 'delete_record', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
+];
+const toolByName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
+const TABLES = { student: 'students', teacher: 'teachers', staff: 'staff', group: 'groups', subject: 'subjects', payment: 'payments' };
+const LABELS = { student: "O'quvchi", teacher: "O'qituvchi", staff: 'Xodim', group: 'Guruh', subject: 'Fan', payment: "To'lov" };
+
+function describeAction(name, a = {}) {
+  const amt = a.amount || a.monthlyPayment || a.salary;
+  const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
+  return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
+}
+
+async function execute(userId, name, a = {}) {
+  const now = new Date().toISOString();
+  switch (name) {
+    case 'plan': return { data: { ok: true }, summary: 'Reja tayyor: ' + (a.steps || []).length + ' qadam' };
+    case 'dashboard_summary': {
+      const [st, te, sf, gr, pays, debtMap] = await Promise.all([
+        fetchTenant('students', userId), fetchTenant('teachers', userId), fetchTenant('staff', userId),
+        fetchTenant('groups', userId), allPayments(userId), getDebtsSummaryMap(userId, null).catch(() => null)]);
+      const [f, t] = periodRange('month'); const m = sums(pays.filter(p => inPeriod(p, f, t)));
+      const data = { oquvchilar: st.length, faolOquvchilar: st.filter(s => (s.status || 'active') === 'active').length, oqituvchilar: te.length, xodimlar: sf.length, guruhlar: gr.length, shuOy: m, jami: sums(pays), qarz: debtMap ? debtMap.total || debtMap : undefined };
+      return { data, summary: `${data.faolOquvchilar} faol o'quvchi, shu oy sof foyda ${fmt(m.sofFoyda)}` };
+    }
+    case 'search_students': case 'search_teachers': case 'search_staff': {
+      const table = { search_students: 'students', search_teachers: 'teachers', search_staff: 'staff' }[name];
+      const rows = match(await fetchTenant(table, userId), a.query);
+      return { data: rows.slice(0, 50).map(briefPerson), summary: rows.length + ' ta topildi' };
+    }
+    case 'search_groups': { const rows = match(await fetchTenant('groups', userId), a.query); return { data: rows.slice(0, 50).map(briefGroup), summary: rows.length + ' ta guruh' }; }
+    case 'search_subjects': { const rows = match(await fetchTenant('subjects', userId), a.query); return { data: rows.slice(0, 50).map(r => ({ id: String(rowId(r)), nom: r.name, narx: money(r.price) })), summary: rows.length + ' ta fan' }; }
+    case 'get_profile': {
+      const row = await findOne(TABLES[a.kind], userId, a.idOrName, LABELS[a.kind]);
+      let extra = {};
+      if (a.kind === 'student' || a.kind === 'teacher' || a.kind === 'staff') {
+        const pays = (await allPayments(userId)).filter(p => String(pick(p, a.kind + 'id', a.kind + 'Id')) === String(rowId(row)));
+        extra = { tolovlarSoni: pays.length, tolanganJami: pays.filter(p => p.status === 'paid').reduce((s, p) => s + money(p.amount), 0) };
+      }
+      return { data: clean(row, extra), summary: nameOf(row) + ' profili ochildi' };
+    }
+    case 'list_payments': {
+      const [f, t] = periodRange(a.period || 'all', a.from, a.to);
+      let pays = (await allPayments(userId)).filter(p => inPeriod(p, f, t));
+      if (a.type) pays = pays.filter(p => (pick(p, 'paymenttype', 'paymentType') || 'student_fee') === a.type);
+      pays.sort((x, y) => String(payDate(y)).localeCompare(String(payDate(x))));
+      const data = pays.slice(0, Math.min(a.limit || 30, 100)).map(p => ({ id: String(rowId(p)), sana: String(payDate(p) || '').slice(0, 10), summa: money(p.amount), tur: pick(p, 'paymenttype', 'paymentType'), usul: pick(p, 'paymentmethod', 'paymentMethod'), holat: p.status, izoh: p.note || '' }));
+      return { data: { jami: pays.length, yigindi: sums(pays), tolovlar: data }, summary: pays.length + " ta to'lov, daromad " + fmt(sums(pays).daromad) };
+    }
+    case 'reports_summary': {
+      const [f, t] = periodRange(a.period || 'month', a.from, a.to);
+      const pays = (await allPayments(userId)).filter(p => inPeriod(p, f, t));
+      const data = { davr: { dan: f, gacha: t }, ...sums(pays), tranzaksiyalar: pays.length };
+      return { data, summary: `Daromad ${fmt(data.daromad)}, zarar ${fmt(data.zarar)}, sof ${fmt(data.sofFoyda)}` };
+    }
+    case 'list_debtors': {
+      const debts = (await fetchAll('debts')).filter(d => String(adminOf(d)) === String(userId) && d.status !== 'paid' && money(pick(d, 'remainingamount', 'remainingAmount', 'amount')) > 0);
+      const [st, te, sf] = await Promise.all([fetchTenant('students', userId), fetchTenant('teachers', userId), fetchTenant('staff', userId)]);
+      const names = {}; [...st, ...te, ...sf].forEach(r => names[String(rowId(r))] = nameOf(r));
+      const data = debts.map(d => ({ ism: names[String(pick(d, 'entityid', 'entityId'))] || 'Noma\'lum', tur: pick(d, 'entitytype', 'entityType'), qarz: money(pick(d, 'remainingamount', 'remainingAmount', 'amount')), muddat: String(pick(d, 'duedate', 'dueDate') || '').slice(0, 10) }))
+        .sort((x, y) => y.qarz - x.qarz);
+      return { data: { soni: data.length, jamiQarz: data.reduce((s, d) => s + d.qarz, 0), qarzdorlar: data.slice(0, 50) }, summary: data.length + ' qarzdor, jami ' + fmt(data.reduce((s, d) => s + d.qarz, 0)) };
+    }
+    case 'attendance_by_date': {
+      const date = a.date || todayTashkent();
+      const rows = (await fetchTenant('attendances', userId)).filter(r => String(r.date).slice(0, 10) === date);
+      const [st, te, sf] = await Promise.all([fetchTenant('students', userId), fetchTenant('teachers', userId), fetchTenant('staff', userId)]);
+      const names = {}; [...st, ...te, ...sf].forEach(r => names[String(rowId(r))] = nameOf(r));
+      const data = rows.map(r => ({ ism: names[String(pick(r, 'studentid', 'teacherid', 'staffid'))] || '?', tur: attTypeOf(r), holat: attStatusOf(r), sabab: r.reason || '' }));
+      const count = s => data.filter(d => d.holat === s).length;
+      return { data: { sana: date, keldi: count('present'), kelmadi: count('absent'), sababli: count('absent_reason'), royxat: data.slice(0, 100) }, summary: `${date}: ${count('present')} keldi, ${count('absent')} kelmadi` };
+    }
+    case 'list_notifications': {
+      const rows = (await fetchAll('notifications')).filter(n => String(pick(n, 'recipientid', 'recipientId', 'admincustomerid')) === String(userId))
+        .sort((x, y) => String(pick(y, 'createdat', 'createdAt')).localeCompare(String(pick(x, 'createdat', 'createdAt'))));
+      return { data: rows.slice(0, Math.min(a.limit || 20, 50)).map(n => ({ sarlavha: n.title, matn: n.message, sana: pick(n, 'createdat', 'createdAt'), oqilgan: !!pick(n, 'isread', 'isRead') })), summary: rows.length + ' ta bildirishnoma' };
+    }
+    case 'group_fill': {
+      const gr = await fetchTenant('groups', userId);
+      return { data: gr.map(briefGroup), summary: gr.length + ' ta guruh' };
+    }
+    // ── WRITE ──
+    case 'add_student': {
+      const teacher = await findOne('teachers', userId, a.teacherIdOrName, "O'qituvchi");
+      if (!(money(a.monthlyPayment) > 0)) throw new Error("Oylik to'lov 0 dan katta bo'lishi kerak");
+      const id = crypto.randomUUID();
+      const sched = buildPaymentScheduleFields({ paymentType: 'monthly_end', paymentAmount: money(a.monthlyPayment), paymentStartDate: now, existingRow: null, nextStatus: 'active' });
+      const row = { id, fullname: a.fullName.trim(), email: (a.email || '').toLowerCase(), phone: a.phone || '', password: await bcrypt.hash(a.password || crypto.randomBytes(6).toString('hex'), 10), teacherid: String(rowId(teacher)), admincustomerid: String(userId), group: 'A', totalxp: 0, monthlypayment: money(a.monthlyPayment), workinghours: '0:00', comment: '', extrainfo: {}, groupids: [], status: 'active', avatar: null, location: null, lessoncount: 0, ...sched, createdat: now, updatedat: now };
+      await safeWrite({ table: 'students', op: 'insert', payload: row, required: ['id', 'fullname', 'admincustomerid'] });
+      return { data: briefPerson(row), summary: `O'quvchi qo'shildi: ${a.fullName}` };
+    }
+    case 'add_teacher': {
+      const id = crypto.randomUUID();
+      const sched = buildPaymentScheduleFields({ paymentType: 'monthly_end', paymentAmount: money(a.salary), paymentStartDate: now, existingRow: null, nextStatus: 'active' });
+      const row = { id, fullname: a.fullName.trim(), email: (a.email || `teacher-${id.slice(0, 8)}@c.crm`).toLowerCase(), password: await bcrypt.hash(crypto.randomBytes(6).toString('hex'), 10), phone: a.phone || '', subject: a.subject || '', gender: 'male', description: '', birthdate: null, salary: money(a.salary), workinghours: '0:00', admincustomerid: String(userId), students: [], status: 'active', avatar: null, location: null, lessons: [], telegram: null, ...sched, createdat: now, updatedat: now };
+      await safeWrite({ table: 'teachers', op: 'insert', payload: row, required: ['id', 'fullname', 'admincustomerid'] });
+      return { data: briefPerson(row), summary: `O'qituvchi qo'shildi: ${a.fullName}` };
+    }
+    case 'add_staff': {
+      const id = crypto.randomUUID();
+      const sched = buildPaymentScheduleFields({ paymentType: 'monthly_end', paymentAmount: money(a.salary), paymentStartDate: now, existingRow: null, nextStatus: 'active' });
+      const row = { id, fullname: a.fullName.trim(), position: a.position, phone: a.phone || '', salary: money(a.salary), status: 'active', gender: '', birthdate: null, description: '', workdays: [], admincustomerid: String(userId), paidamount: 0, lastpayment: null, avatar: null, location: null, telegram: null, ...sched, createdat: now, updatedat: now };
+      await safeWrite({ table: 'staff', op: 'insert', payload: row, required: ['id', 'fullname', 'admincustomerid'] });
+      return { data: briefPerson(row), summary: `Xodim qo'shildi: ${a.fullName}` };
+    }
+    case 'add_group': {
+      let teacher = null;
+      if (a.teacherIdOrName) teacher = await findOne('teachers', userId, a.teacherIdOrName, "O'qituvchi");
+      const row = { id: crypto.randomUUID(), admincustomerid: String(userId), name: a.name.trim(), type: 'Til', subject: a.subject || '', description: '', teacherid: teacher ? String(rowId(teacher)) : null, teachername: teacher ? nameOf(teacher) : '', students: [], password: '', schedule: [], telegram: null, avatar: null, status: 'active', createdat: now, updatedat: now };
+      await safeWrite({ table: 'groups', op: 'insert', payload: row, required: ['id', 'name', 'admincustomerid'] });
+      return { data: briefGroup(row), summary: `Guruh ochildi: ${a.name}` };
+    }
+    case 'add_subject': {
+      const row = { id: crypto.randomUUID(), name: a.name.trim(), teacherid: null, price: money(a.price), group: 'A', admincustomerid: String(userId), status: 'active', createdat: now, updatedat: now };
+      await safeWrite({ table: 'subjects', op: 'insert', payload: row, required: ['id', 'name', 'admincustomerid'] });
+      return { data: { id: row.id, nom: row.name, narx: row.price }, summary: `Fan qo'shildi: ${a.name}` };
+    }
+    case 'edit_record': {
+      const table = TABLES[a.kind];
+      const row = await findOne(table, userId, a.idOrName, LABELS[a.kind]);
+      const patch = { updatedat: now };
+      if (a.fullName) patch.fullname = a.fullName;
+      if (a.name && a.kind === 'group') patch.name = a.name;
+      if (a.phone !== undefined) patch.phone = a.phone;
+      if (a.email) patch.email = a.email.toLowerCase();
+      if (a.subject !== undefined) patch.subject = a.subject;
+      if (a.position) patch.position = a.position;
+      if (a.status) patch.status = a.status;
+      if (a.amount !== undefined) {
+        if (a.kind === 'student') patch.monthlypayment = money(a.amount);
+        else patch.salary = money(a.amount);
+        Object.assign(patch, buildPaymentScheduleFields({ paymentAmount: money(a.amount), existingRow: row, nextStatus: a.status || row.status || 'active' }));
+      }
+      await safeWrite({ table, op: 'update', id: rowId(row), payload: patch });
+      return { data: { id: String(rowId(row)), ...patch }, summary: `${LABELS[a.kind]} tahrirlandi: ${nameOf(row)}` };
+    }
+    case 'add_payment': {
+      if (!(money(a.amount) > 0)) throw new Error('Summa 0 dan katta bo\'lishi kerak');
+      const month = todayTashkent().slice(0, 7);
+      if (a.type === 'staff_salary') {
+        const person = await findOne('staff', userId, a.personIdOrName, 'Xodim');
+        const row = { id: crypto.randomUUID(), staffid: String(rowId(person)), admincustomerid: String(userId), amount: money(a.amount), month, status: 'paid', paymenttype: 'staff_salary', paymentmethod: a.method || 'cash', note: a.note || '', paidat: now, createdat: now, updatedat: now };
+        await safeWrite({ table: 'staffpayments', op: 'insert', payload: row, required: ['id', 'staffid', 'amount'] });
+        return { data: row, summary: `Xodim maoshi yozildi: ${nameOf(person)} — ${fmt(a.amount)}` };
+      }
+      let student = null, teacher = null;
+      if (a.type === 'student_fee') { student = await findOne('students', userId, a.personIdOrName, "O'quvchi"); teacher = await findOne('teachers', userId, pick(student, 'teacherid', 'teacherId'), "O'qituvchi").catch(() => null); }
+      if (a.type === 'teacher_salary') teacher = await findOne('teachers', userId, a.personIdOrName, "O'qituvchi");
+      const row = { id: crypto.randomUUID(), studentid: student ? String(rowId(student)) : null, teacherid: teacher ? String(rowId(teacher)) : null, admincustomerid: String(userId), amount: money(a.amount), month, status: 'paid', paymenttype: a.type, paymentmethod: a.method || 'cash', note: a.note || '', paidat: now, createdat: now, updatedat: now };
+      await safeWrite({ table: 'payments', op: 'insert', payload: row, required: ['id', 'admincustomerid', 'amount'] });
+      if (a.type !== 'other_income') {
+        await applyPaymentToOldestDebts({ adminId: userId, entityType: a.type === 'teacher_salary' ? 'teacher' : 'student', entityId: a.type === 'teacher_salary' ? row.teacherid : row.studentid, amount: row.amount, paymentId: row.id, paidAt: now }).catch(() => {});
+      }
+      return { data: row, summary: `To'lov yozildi: ${fmt(a.amount)} (${a.type})` };
+    }
+    case 'mark_attendance': {
+      const table = TABLES[a.kind];
+      const person = await findOne(table, userId, a.personIdOrName, LABELS[a.kind]);
+      const date = a.date || todayTashkent();
+      const rows = await fetchTenant('attendances', userId);
+      const ex = rows.find(r => String(pick(r, a.kind + 'id')) === String(rowId(person)) && String(r.date).slice(0, 10) === date && attTypeOf(r) === a.kind);
+      if (ex) await safeAttendanceUpdate(rowId(ex), { ...attStatusField(a.status), reason: a.reason || '', updatedat: now });
+      else await safeAttendanceInsert({ id: crypto.randomUUID(), studentid: a.kind === 'student' ? String(rowId(person)) : null, teacherid: a.kind === 'teacher' ? String(rowId(person)) : (a.kind === 'student' ? pick(person, 'teacherid', 'teacherId') || null : null), staffid: a.kind === 'staff' ? String(rowId(person)) : null, groupid: null, date, ...attStatusField(a.status), reason: a.reason || '', admincustomerid: String(userId), createdat: now, updatedat: now });
+      return { data: { ism: nameOf(person), sana: date, holat: a.status }, summary: `Davomat: ${nameOf(person)} — ${a.status}` };
+    }
+    case 'add_notification': {
+      const row = { id: crypto.randomUUID(), admincustomerid: String(userId), recipientid: String(userId), title: a.title, message: a.message, type: 'ai_agent', priority: 'normal', isread: false, createdat: now, updatedat: now };
+      await safeWrite({ table: 'notifications', op: 'insert', payload: row, required: ['id', 'title'] });
+      return { data: { id: row.id }, summary: 'Bildirishnoma qo\'shildi' };
+    }
+    case 'delete_record': {
+      const table = TABLES[a.kind];
+      const row = await findOne(table, userId, a.idOrName, LABELS[a.kind]);
+      const { error } = await supabase.from(table).delete().eq('id', String(rowId(row)));
+      if (error) throw new Error(error.message);
+      return { data: { deleted: String(rowId(row)) }, summary: `${LABELS[a.kind]} o'chirildi: ${nameOf(row) || rowId(row)}` };
+    }
+    default: throw new Error('Noma\'lum vosita: ' + name);
+  }
+}
+
+module.exports = { TOOLS, toolByName, execute, describeAction, fmt };
