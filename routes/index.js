@@ -12,6 +12,10 @@ router.use('/api/auth', require('./sessions'));      // ⚠ sessions ham /api/au
 router.use('/api/dashboard', require('./dashboard'));
 router.use('/api/admin/customers', require('./admin-customers'));
 router.use('/api/admin-customers', require('./admin-customers'));
+// Admin Main frontend boshqa yo'l bilan so'rashi mumkin — hammasi bitta router
+router.use('/api/admins', require('./admin-customers'));
+router.use('/api/admin', require('./admin-customers'));
+router.use('/api/customers', require('./admin-customers'));
 
 // Entity routes
 router.use('/api/teachers', require('./teachers'));

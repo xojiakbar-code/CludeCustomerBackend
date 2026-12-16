@@ -140,7 +140,11 @@ router.post('/login', authLimiter, async (req, res) => {
             message: 'Muvaffaqiyatli kirdingiz!',
             token,
             user: {
-                id: clean.id, fullName: clean.fullName, email: clean.email,
+                id: clean.id, _id: clean._id,
+                name: clean.name, fullName: clean.fullName, fullname: clean.fullname,
+                full_name: clean.full_name, fish: clean.fish, fio: clean.fio,
+                displayName: clean.displayName,
+                email: clean.email,
                 phone: clean.phone, role: clean.role, status: clean.status,
                 subscription: clean.subscription || { type: 'none', status: 'inactive' },
                 schoolName: clean.schoolName, language: clean.language,

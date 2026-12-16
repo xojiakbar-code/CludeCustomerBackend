@@ -1,10 +1,12 @@
 // Admin ismi ustun nomlari variantlari: CludeCRM 'fullname' ga yozadi,
-// Admin Main esa 'name' ni o'qiydi — shuning uchun hammasi sinxronlanadi.
-const NAME_COLUMNS = ['fullname', 'name', 'full_name'];
+// Admin Main esa boshqa nomni (name/fish/...) o'qishi mumkin —
+// shuning uchun hammasi sinxronlanadi va API'da barcha alias qaytadi.
+const NAME_COLUMNS = ['fullname', 'name', 'full_name', 'fish', 'fio', 'display_name'];
+const NAME_READ_KEYS = [...NAME_COLUMNS, 'fullName', 'displayName', 'ism', 'username'];
 
 function adminNameOf(row) {
     if (!row) return '';
-    for (const col of [...NAME_COLUMNS, 'fullName']) {
+    for (const col of NAME_READ_KEYS) {
         const v = row[col];
         if (typeof v === 'string' && v.trim()) return v.trim();
     }
@@ -23,7 +25,11 @@ function adminNamePayload(name) {
 // API javobi uchun barcha aliaslar bir xil qiymatda.
 function adminNameAliases(row) {
     const name = adminNameOf(row);
-    return { name, fullName: name, fullname: name, full_name: name };
+    return {
+        name, fullName: name, fullname: name, full_name: name,
+        fish: name, fio: name, ism: name,
+        displayName: name, display_name: name
+    };
 }
 
 // Qatorda aliaslar bir-biridan farq qilsa true (o'z-o'zini tuzatish kerak).
@@ -33,4 +39,4 @@ function adminNameNeedsSync(row) {
     return NAME_COLUMNS.some(col => col in row && String(row[col] || '').trim() !== name);
 }
 
-module.exports = { NAME_COLUMNS, adminNameOf, adminNamePayload, adminNameAliases, adminNameNeedsSync };
+module.exports = { NAME_COLUMNS, NAME_READ_KEYS, adminNameOf, adminNamePayload, adminNameAliases, adminNameNeedsSync };
