@@ -160,9 +160,11 @@ router.delete('/chats/:id', authAdminCustomer, async (req, res) => {
 });
 
 // ── Fayl/rasm yuklash -> Cloudflare R2 ──
-const UPLOAD_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf', 'text/plain': 'txt', 'text/csv': 'csv', 'application/msword': 'doc', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.ms-excel': 'xls', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx' };
+const UPLOAD_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf', 'text/plain': 'txt', 'text/csv': 'csv', 'application/msword': 'doc', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.ms-excel': 'xls', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx', 'text/javascript': 'js', 'application/javascript': 'js', 'text/jsx': 'jsx', 'text/tsx': 'tsx', 'text/typescript': 'ts', 'text/css': 'css', 'text/html': 'html', 'application/json': 'json', 'text/x-python': 'py', 'application/sql': 'sql', 'text/markdown': 'md' };
+const CODE_EXTS = ['jsx','tsx','js','ts','css','html','json','py','sql','md','txt','csv'];
 async function uploadBufferToR2(userId, buffer, mime, name) {
-  const ext = UPLOAD_TYPES[mime] || 'bin';
+  const nameExt = (String(name || '').match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase();
+  const ext = (nameExt && CODE_EXTS.includes(nameExt)) ? nameExt : (UPLOAD_TYPES[mime] || 'bin');
   const safe = String(name || 'fayl').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(-60).replace(/\.[a-z0-9]+$/i, '');
   const key = `luna/${userId}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safe}.${ext}`;
   return uploadToR2(buffer, key, mime);
@@ -171,7 +173,7 @@ router.post('/upload', authAdminCustomer, chatLimiter, async (req, res) => {
   try {
     if (!isR2Configured()) return res.status(503).json({ success: false, message: 'Cloudflare R2 ulanmagan' });
     const mime = String(req.body?.mime || '');
-    if (!UPLOAD_TYPES[mime]) return res.status(400).json({ success: false, message: 'Bu fayl turi qo\'llanmaydi (rasm, PDF, TXT, CSV, DOC, XLS)' });
+    if (!UPLOAD_TYPES[mime]) return res.status(400).json({ success: false, message: 'Bu fayl turi qo\'llanmaydi (rasm, PDF, TXT, CSV, DOC, XLS, kod fayllari)' });
     const data = String(req.body?.data || '');
     if (!data || data.length > 11000000) return res.status(400).json({ success: false, message: 'Fayl juda katta (maks 8 MB)' });
     const buffer = Buffer.from(data, 'base64');
@@ -252,6 +254,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
+- Foydalanuvchi uzun kod qo'ysa u fayl bo'lib keladi ([Qo'yilgan fayl: App.jsx ...] + kod bloki): fayl mazmunini o'qib, savolga o'sha kod bo'yicha javob ber, xato bo'lsa tuzatilgan variantini to'liq yoz. Kod uchun web_search kerak emas.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM hisoboti (oylik daromad, to'lov usullari ulushi, guruhlar to'lishi, davomat foizi, qarzdorlik) bo'lsa avval o'qish vositasidan HAQIQIY raqamlarni ol, keyin o'shalarni grafik qil — CRM raqamini hech qachon to'qima. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
 - FAKTIK/JORIY savol (kompaniya/mahsulot egasi, kim yaratgan, narx, limit/bepul tarif, statistika, yangilik, sana, versiya, umumiy bilim) bo'lsa AVVAL web_search chaqir, xotirangdan javob berma — xotira xato bo'lishi mumkin (masalan Muse — Meta, Claude — Anthropic, ikkalasi ham OpenAI emas). Javobni qidiruv natijalaridan yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Snippet yetmasa fetch_page bilan eng mos sahifani och (narx/limit jadvali uchun rasmiy docs). BITTA web_search yetarli: bir marta qidirib, o'sha natijalardan javob yoz — o'xshash so'rov bilan qayta-qayta qidirma (limit tez tugaydi). Qidiruv natija bermasa "topilmadi" deb ayt, to'qima. CRM savoli, salomlashish, kod yozish va ijodiy topshiriqda web_search kerak emas.
@@ -272,9 +275,18 @@ const SEARCH_TOOLS = ['search_students', 'search_teachers', 'search_staff', 'sea
 const READ_TOOLS = ['dashboard_summary', ...SEARCH_TOOLS, 'get_profile', 'list_payments', 'reports_summary', 'list_debtors', 'attendance_by_date', 'list_notifications', 'group_fill'];
 const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'mark_attendance', 'add_notification', 'delete_record'];
 // Kod/uzun javob so'ralganini aniqlash — chiqish limiti oshiriladi, kod kesilmaydi
+// Qo'yilgan fayl bloklari routing tahlilidan chiqariladi (kod ichidagi so'zlar
+// "yangi mijoz qo'sh" kabi yozish/qidiruv niyati deb adashmasin)
+function lastUserRaw(messages) { return String([...messages].reverse().find(m => m.role === 'user')?.content || ''); }
+function hasPastedFile(messages) { return /\[Qo'yilgan fayl:/.test(lastUserRaw(messages)); }
+function routingText(messages) {
+  return lastUserRaw(messages)
+    .replace(/\[Qo'yilgan fayl:[^\]]*\][\s\S]*?(?=\n\[Qo'yilgan fayl:|$)/g, ' ')
+    .replace(/```[\s\S]*?(```|$)/g, ' ');
+}
 function wantsCode(messages) {
-  const lastUser = [...messages].reverse().find(m => m.role === 'user');
-  const t = String(lastUser?.content || '').toLowerCase();
+  if (hasPastedFile(messages)) return true;
+  const t = routingText(messages).toLowerCase();
   return /kod|code|css|jsx|tsx|react|html|javascript|typescript|python|dastur|skript|script|fayl|src\/|app\.(jsx|js|css)|komponent|component|funksiya|function/.test(t);
 }
 function maxTokensFor(provider, messages) {
@@ -283,11 +295,11 @@ function maxTokensFor(provider, messages) {
   return provider === 'gemini' ? 6000 : 4000;
 }
 function selectTools(messages) {
-  const lastUser = [...messages].reverse().find(m => m.role === 'user');
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
-  const t = String(lastUser?.content || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
+  const t = routingText(messages).toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
   // Salomlashish / oddiy suhbat — vositasiz javob (thinking/reja chiqmaydi)
   if (/^(salom|assalom|assalomu alaykum|hello|hi|hey|rahmat|tashakkur|yaxshimisiz|qandaysiz|sen kimsan|kimsan|isming nima|nima qila olasan|nimalar qila olasan|yaxshi|ok|tushundim|ha|yo'q)[\s!?.]*$/.test(t)) return [];
+  if (hasPastedFile(messages) && !/qarz|hisobot|daromad|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm/.test(t)) return [];
   const image = /rasm|surat|image|generatsiya|generate|chizib|chiz /.test(t);
   const chart = /grafik|diagramma|chart|statistika|ulush|trend|o'sish|osish|taqqosla|kesim|dinamika|doiraviy|ustunli|chiziqli/.test(t);
   // Yozish niyati: aniq fe'llar + kundalik buyruq shakllari ("dars ber", "guruh och", "qo'y", "tuz", "bajar")
@@ -347,7 +359,13 @@ function truncVal(c, cap) {
   if (str.length <= cap) return c;
   return { qisqartirildi: str.slice(0, cap) + '…' };
 }
-function trimMessages(messages) {
+function capMiddle(str, cap) {
+  const x = String(str || '');
+  if (x.length <= cap) return x;
+  const head = Math.floor(cap * 0.62), tail = cap - head;
+  return x.slice(0, head) + `\n\n[... o'rta qism qisqartirildi: jami ${x.length} belgi, limit uchun ...]\n\n` + x.slice(-tail);
+}
+function trimMessages(messages, provider) {
   let lastUser = -1;
   messages.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
   if (lastUser === -1) lastUser = 0;
@@ -355,9 +373,11 @@ function trimMessages(messages) {
     .filter(m => (m.role === 'user' || m.role === 'assistant') && !m.toolCalls?.length)
     .slice(-4)
     .map(m => ({ role: m.role, content: String(m.content || '').slice(0, 400) }));
+  const userCap = provider === 'groq' ? 16000 : 60000; // Groq bepul TPM 8000 — katta kod o'rtadan qisqaradi
   const current = messages.slice(lastUser).map(m => {
     if (m.role === 'tool') return { ...m, content: truncVal(m.content, m.name === 'web_search' ? 1900 : m.name === 'fetch_page' ? 3100 : 1000) };
     if (m.role === 'assistant') return { ...m, content: String(m.content || '').slice(0, 600) };
+    if (m.role === 'user') return { ...m, content: capMiddle(m.content, userCap) };
     return m;
   });
   return [...prior, ...current];
@@ -444,7 +464,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
       if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : 'Reja tuzayapman...' });
-      const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages), tools, send, maxTokens });
+      const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages, provider), tools, send, maxTokens });
       if (!r.toolCalls.length) {
         // Kod/javob limitda kesilgan (yoki kod bloki yopilmagan) — avtomatik davom ettirish
         const partText = String(r.text || '');
@@ -552,6 +572,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
 function sanitizeMessages(list) {
   return (Array.isArray(list) ? list.slice(-40) : []).map(m => {
     const out = { ...m };
+    if (typeof out.content === 'string' && out.content.length > 260000) out.content = out.content.slice(0, 260000);
     if (Array.isArray(out.images)) out.images = out.images.slice(0, 2).filter(i => i && typeof i.data === 'string' && i.data.length < 2500000 && /^image\/(jpeg|png|webp|gif)$/.test(i.mime || ''));
     if (!out.images?.length) delete out.images;
     return out;
@@ -605,4 +626,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 });
 
 module.exports = router;
-module.exports._test = { signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor };
+module.exports._test = { signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, UPLOAD_TYPES };
