@@ -252,6 +252,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
+- Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
 // ── Token dietasi: ixcham sxema + vazifaga mos vosita to'plami ──
@@ -268,6 +269,17 @@ const compactTool = t => ({ ...t, description: String(t.description || '').slice
 const SEARCH_TOOLS = ['search_students', 'search_teachers', 'search_staff', 'search_groups', 'search_subjects'];
 const READ_TOOLS = ['dashboard_summary', ...SEARCH_TOOLS, 'get_profile', 'list_payments', 'reports_summary', 'list_debtors', 'attendance_by_date', 'list_notifications', 'group_fill'];
 const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'mark_attendance', 'add_notification', 'delete_record'];
+// Kod/uzun javob so'ralganini aniqlash — chiqish limiti oshiriladi, kod kesilmaydi
+function wantsCode(messages) {
+  const lastUser = [...messages].reverse().find(m => m.role === 'user');
+  const t = String(lastUser?.content || '').toLowerCase();
+  return /kod|code|css|jsx|tsx|react|html|javascript|typescript|python|dastur|skript|script|fayl|src\/|app\.(jsx|js|css)|komponent|component|funksiya|function/.test(t);
+}
+function maxTokensFor(provider, messages) {
+  if (!wantsCode(messages)) return provider === 'anthropic' ? 1500 : 1200;
+  // Groq bepul TPM (8000) hisobga olinadi: 4000 chiqish + ixcham prompt sig'adi
+  return provider === 'gemini' ? 6000 : 4000;
+}
 function selectTools(messages) {
   const lastUser = [...messages].reverse().find(m => m.role === 'user');
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
@@ -346,12 +358,12 @@ function fallbackModel(provider, model) {
 }
 const sleep = ms => new Promise(rs => setTimeout(rs, ms));
 // 429: kutib qayta urinish (jonli xabar bilan), keyin boshqa modelga o'tish
-async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl }) {
+async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl, maxTokens }) {
   let cur = model, retries = 0, totalWait = 0, fellBack = false, validationRetried = false;
   let curTools = tools, curSystem = SYSTEM;
   for (;;) {
     try {
-      const r = await callProvider({ provider, model: cur, key, system: curSystem, messages, tools: curTools, fetchImpl });
+      const r = await callProvider({ provider, model: cur, key, system: curSystem, messages, tools: curTools, fetchImpl, maxTokens });
       return { r, modelUsed: cur };
     } catch (e) {
       // Vosita sxemasi validatsiyasi 400: bir marta plan vositasiz + tuzatish ko'rsatmasi bilan qayta urinish
@@ -400,6 +412,8 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     const provider = ai.provider || 'gemini';
     const model = normalizeModel(provider, ai.model);
     let tools = selectTools(messages);
+    const maxTokens = maxTokensFor(provider, messages);
+    let continuations = 0, continuedText = '';
     let expanded = false, injectedIdx = -1;
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
@@ -407,9 +421,23 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
       if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : 'Reja tuzayapman...' });
-      const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages), tools, send });
+      const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages), tools, send, maxTokens });
       if (!r.toolCalls.length) {
-        const rawText = String(r.text || '');
+        // Kod/javob limitda kesilgan (yoki kod bloki yopilmagan) — avtomatik davom ettirish
+        const partText = String(r.text || '');
+        const fenceCount = (continuedText + partText).split('```').length - 1;
+        const unclosedFence = fenceCount % 2 === 1;
+        if ((r.truncated || unclosedFence) && continuations < 3 && partText) {
+          continuations++;
+          continuedText += partText;
+          send({ type: 'text', delta: stripEmoji(partText) });
+          send({ type: 'thinking', label: 'Davom ettiryapman...' });
+          messages.push({ role: 'assistant', content: partText });
+          messages.push({ role: 'user', content: "[Ichki ko'rsatma: javobing kesilib qoldi. Aynan to'xtagan joyingdan davom et, boshidan qayta yozma, kod blokini yopishni unutma.]" });
+          injectedIdx = messages.length - 1;
+          continue;
+        }
+        const rawText = continuedText + partText;
         // Model "vosita yo'q / faqat o'qiyman / o'zingiz bajaring" desa — bu yolg'on: to'liq yozish
         // to'plamini berib bir marta qayta urinamiz, foydalanuvchiga bunday javob chiqmaydi
         const claimsImpossible = /vosita(si|lar)? (yo'q|mavjud emas)|faqat o'qish|o'qish \(|qila olmayman|bajara olmayman|imkoni yo'q|interfeys(i)? orqali|o'zingiz bajar|write amali yo'q|yozish vositasi yo'q/i.test(rawText.replace(/[’‘`ʻʼ]/g, "'"));
@@ -422,8 +450,17 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           continue;
         }
         dropInjected();
-        const text = stripEmoji(r.text || 'Tayyor.');
-        for (let i = 0; i < text.length; i += 40) { send({ type: 'text', delta: text.slice(i, i + 40) }); await sleep(12); }
+        if (continuedText) {
+          // Davom raundlarining oraliq xabarlarini olib tashlaymiz — tarixda bitta to'liq javob qoladi
+          for (let i = messages.length - 1; i >= 0 && continuations > 0; i--) {
+            if (messages[i].role === 'user' && String(messages[i].content || '').startsWith('[Ichki ko')) { messages.splice(i, 1); }
+            else if (messages[i].role === 'assistant' && !messages[i].toolCalls?.length) { messages.splice(i, 1); continuations--; }
+          }
+        }
+        const text = stripEmoji(rawText || 'Tayyor.');
+        const alreadySent = stripEmoji(continuedText);
+        const rest = text.startsWith(alreadySent) ? text.slice(alreadySent.length) : text;
+        for (let i = 0; i < rest.length; i += 40) { send({ type: 'text', delta: rest.slice(i, i + 40) }); await sleep(12); }
         messages.push({ role: 'assistant', content: text });
         send({ type: 'done', messages, executed });
         return res.end();
@@ -537,4 +574,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 });
 
 module.exports = router;
-module.exports._test = { signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM };
+module.exports._test = { signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor };

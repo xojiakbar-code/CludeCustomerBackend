@@ -126,7 +126,7 @@ function cleanSchema(s) {
   return out;
 }
 
-async function callGemini({ model, key, system, messages, tools, fetchImpl }) {
+async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens }) {
   const contents = messages.map(m => {
     if (m.role === 'tool') return { role: 'user', parts: [{ functionResponse: { name: m.name, response: { result: m.content } } }] };
     if (m.role === 'assistant' && m.toolCalls?.length) return { role: 'model', parts: [...(m.content ? [{ text: m.content }] : []), ...m.toolCalls.map(c => ({ functionCall: { name: c.name, args: c.args || {} } }))] };
@@ -137,7 +137,7 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl }) {
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
-    generationConfig: { temperature: 0.3, maxOutputTokens: 1200 }
+    generationConfig: { temperature: 0.3, maxOutputTokens: maxTokens || 1200 }
   };
   if (tools?.length) body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }];
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -146,10 +146,11 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl }) {
   const parts = json.candidates?.[0]?.content?.parts || [];
   const textOut = parts.filter(p => p.text).map(p => p.text).join('');
   const toolCalls = parts.filter(p => p.functionCall).map((p, i) => ({ id: 'g' + Date.now() + '_' + i, name: p.functionCall.name, args: p.functionCall.args || {} }));
-  return { text: textOut, toolCalls };
+  const finishReason = json.candidates?.[0]?.finishReason || '';
+  return { text: textOut, toolCalls, finishReason, truncated: finishReason === 'MAX_TOKENS' };
 }
 
-async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl, provider }) {
+async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl, provider, maxTokens }) {
   const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const msgs = [{ role: 'system', content: system }];
   for (const m of messages) {
@@ -158,17 +159,18 @@ async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl
     else if (m.images?.length) msgs.push({ role: m.role, content: [{ type: 'text', text: m.content || '' }, ...m.images.filter(i => i && i.data).map(i => ({ type: 'image_url', image_url: { url: `data:${i.mime || 'image/jpeg'};base64,${i.data}` } }))] });
     else msgs.push({ role: m.role, content: m.content || '' });
   }
-  const body = { model, messages: msgs, temperature: 0.3, max_tokens: 1200 };
+  const body = { model, messages: msgs, temperature: 0.3, max_tokens: maxTokens || 1200 };
   if (tools?.length) { body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })); body.tool_choice = 'auto'; }
   // parallel tool calls yoqilgan: reja + bir nechta amal bitta raundda keladi (token tejaladi)
   const { status, json, text, headers } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl);
   if (status !== 200 || !json) throw providerError(provider, status, text, null);
   const msg = json.choices?.[0]?.message || {};
   const toolCalls = (msg.tool_calls || []).map((c, i) => { let args = {}; const raw = c.function?.arguments; if (raw && typeof raw === 'object') args = raw; else { try { args = JSON.parse(raw || '{}'); } catch (e) {} } return { id: c.id || ('tc' + Date.now() + '_' + i), name: c.function?.name, args }; }).filter(c => c.name);
-  return { text: msg.content || '', toolCalls };
+  const finishReason = json.choices?.[0]?.finish_reason || '';
+  return { text: msg.content || '', toolCalls, finishReason, truncated: finishReason === 'length' };
 }
 
-async function callAnthropic({ model, key, system, messages, tools, fetchImpl }) {
+async function callAnthropic({ model, key, system, messages, tools, fetchImpl, maxTokens }) {
   const msgs = [];
   for (const m of messages) {
     if (m.role === 'tool') msgs.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: m.toolCallId, content: JSON.stringify(m.content) }] });
@@ -176,14 +178,15 @@ async function callAnthropic({ model, key, system, messages, tools, fetchImpl })
     else if (m.images?.length) msgs.push({ role: m.role, content: [...m.images.filter(i => i && i.data).map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime || 'image/jpeg', data: i.data } })), { type: 'text', text: m.content || '' }] });
     else msgs.push({ role: m.role, content: m.content || '' });
   }
-  const body = { model, max_tokens: 1500, system, messages: msgs };
+  const body = { model, max_tokens: maxTokens || 1500, system, messages: msgs };
   if (tools?.length) body.tools = tools.map(t => ({ name: t.name, description: t.description, input_schema: t.schema }));
   const { status, json, text, headers } = await postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body, fetchImpl);
   if (status !== 200 || !json) throw providerError('anthropic', status, text, headers);
   const blocks = json.content || [];
   return {
     text: blocks.filter(b => b.type === 'text').map(b => b.text).join(''),
-    toolCalls: blocks.filter(b => b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, args: b.input || {} }))
+    toolCalls: blocks.filter(b => b.type === 'tool_use').map(b => ({ id: b.id, name: b.name, args: b.input || {} })),
+    finishReason: json.stop_reason || '', truncated: json.stop_reason === 'max_tokens'
   };
 }
 
