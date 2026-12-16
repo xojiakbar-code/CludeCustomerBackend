@@ -196,9 +196,49 @@ const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, prov
 // kalit yo'q yoki xato) bepul Pollinations — kalitsiz, cheksiz.
 // Qaytgan data: URL routes/ai.js persistImages orqali R2 ga yuklanadi.
 function pollinationsUrl(prompt, model, seed) {
-  const q = new URLSearchParams({ width: '1024', height: '1024', seed: String(seed), nologo: 'true', referrer: 'cludecrm' });
+  const q = new URLSearchParams({ width: '1024', height: '1024', seed: String(seed), nologo: 'true', enhance: 'true', referrer: 'cludecrm' });
   if (model) q.set('model', model);
   return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${q}`;
+}
+
+// Rasm prompti himoyasi: model ba'zan o'zbekcha qisqa prompt yuboradi va
+// generatsiya mavzuni adashtiradi (masalan o'quv markazi o'rniga naqshli
+// lagan). O'zbekcha atamalarni inglizcha sahna tavsifiga o'giramiz.
+const UZ_IMAGE_TERMS = [
+  [/o'quv markazi|ta'lim markazi|o'quv markaz/g, 'modern education center classroom interior with students and a teacher at desks, bookshelves, computers, colorful posters'],
+  [/maktab/g, 'modern school classroom interior with students and a teacher'],
+  [/sinfxona|sinf xonasi/g, 'bright classroom interior with desks and a whiteboard'],
+  [/o'quvchilar/g, 'students'], [/o'quvchi/g, 'student'],
+  [/o'qituvchilar/g, 'teachers'], [/o'qituvchi/g, 'teacher'],
+  [/zamonaviy/g, 'modern'], [/ilhomlantiruvchi/g, 'inspiring, welcoming'],
+  [/yorug'/g, 'bright'], [/katta/g, 'large'], [/kichik/g, 'small'],
+  [/bino/g, 'building exterior'], [/ichki/g, 'interior'], [/tashqi/g, 'exterior'],
+  [/shahar/g, 'city'], [/qishloq/g, 'village'], [/tog'/g, 'mountains'],
+  [/daraxt/g, 'trees'], [/bog'/g, 'garden park'], [/ko'cha/g, 'street'],
+  [/mashina/g, 'car'], [/uy/g, 'house'], [/odamlar/g, 'people'], [/odam/g, 'person'],
+  [/bola/g, 'child'], [/ayol/g, 'woman'], [/erkak/g, 'man'],
+  [/kitob/g, 'books'], [/kompyuter/g, 'computers'], [/dars/g, 'lesson'],
+  [/logotip|logo/g, 'minimal logo design'], [/rasm/g, 'image'],
+  [/markaz nomi ko'rsatilmasin|markaz nomi ko'rsatilgan|nomi ko'rsatilmasin/g, ''],
+  [/yozuvsiz|matnsiz/g, 'no text'],
+];
+const UZ_WORDS = /o'quv|o'qituvchi|zamonaviy|ilhomlantiruvchi|markazi|sinf|maktab|rasm|chiz|yarat|ko'rsatil|bino|shahar|odam|bola|ayol|erkak|kitob|dars|yorug'|katta|kichik/;
+function enhanceImagePrompt(raw) {
+  let prompt = String(raw || '').replace(/[’‘`ʻʼ]/g, "'").trim();
+  const isUz = UZ_WORDS.test(prompt.toLowerCase());
+  if (isUz) {
+    let t = prompt.toLowerCase();
+    for (const [re, en] of UZ_IMAGE_TERMS) t = t.replace(re, en);
+    // Qolgan o'zbekcha so'zlar mavzuni buzmasligi uchun faqat inglizcha qism qoladi
+    t = t.replace(/[^a-z0-9 ,.\-]/gi, ' ').replace(/\s+/g, ' ').replace(/,\s*,/g, ',').trim();
+    if (t.length >= 12) prompt = t;
+  }
+  const lower = prompt.toLowerCase();
+  const flatStyle = /logo|icon|illustration|cartoon|anime|vector/.test(lower);
+  if (!flatStyle && !/photorealistic|photo|realistic/.test(lower)) prompt += ', photorealistic, highly detailed';
+  if (!/lighting|natural light|sunlight/.test(lower)) prompt += ', bright natural lighting';
+  if (!/no text|without text/.test(lower) && !/with text|text saying|word "/.test(lower)) prompt += ', no text, no watermark';
+  return prompt.replace(/,\s*,/g, ',').trim();
 }
 // Pollinations bepul limiti: 1 rasm / 45 soniya (tarmoq bo'yicha), 402 da
 // "Retry after Xs" keladi — o'sha vaqtni kutib, model almashtirib qayta urinamiz.
@@ -234,7 +274,8 @@ async function generateImagePollinations(prompt, fetchImpl, onProgress) {
   // yuklaydi (foydalanuvchi tarmog'i alohida limitda). Qidiruvga tushmaymiz.
   return { url: pollinationsUrl(prompt, 'flux', Math.floor(Math.random() * 1000000)), title: prompt.slice(0, 80), source: 'Pollinations', direct: true, note: lastErr ? lastErr.message : '' };
 }
-async function generateImage({ provider, key: rawKey, prompt, fetchImpl, onProgress }) {
+async function generateImage({ provider, key: rawKey, prompt: rawPrompt, fetchImpl, onProgress }) {
+  const prompt = enhanceImagePrompt(rawPrompt);
   const key = cleanKey(rawKey);
   try {
   if (provider === 'gemini' && key) {
@@ -307,4 +348,4 @@ async function listModels({ provider, key: rawKey, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
+module.exports = { enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };

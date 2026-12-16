@@ -252,6 +252,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
 - URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
 - Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
+- generate_image promptini HAR DOIM batafsil INGLIZCHA yoz (o'zbekcha yozma): mavzu, sahna, uslub, yorug'lik aniq bo'lsin (masalan: 'modern education center classroom interior, students and teacher at desks, bookshelves, bright natural light, photorealistic, no text'). Foydalanuvchi yozuv so'ramasa rasmdagi matn/logotip yozuvini so'rama.
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
@@ -443,7 +444,16 @@ const cleanAnswer = t => stripFakeUrls(stripEmoji(t));
 function streamer(res) {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
   if (res.flushHeaders) res.flushHeaders();
-  return ev => { try { res.write(JSON.stringify(ev) + '\n'); if (res.flush) res.flush(); } catch (e) {} };
+  if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
+  const send = ev => { try { res.write(JSON.stringify(ev) + '\n'); if (res.flush) res.flush(); } catch (e) {} };
+  // Ba'zi proksilar (LB) kichik bo'laklarni buferlaydi: birinchi yozuvni
+  // padding bilan kattalashtiramiz, keyin har 2.5s heartbeat — qadamlar jonli yetadi.
+  try { res.write(' '.repeat(2048) + '\n'); if (res.flush) res.flush(); } catch (e) {}
+  const hb = setInterval(() => send({ type: 'ping', t: Date.now() }), 2500);
+  if (hb.unref) hb.unref();
+  const stop = () => clearInterval(hb);
+  res.on('close', stop); res.on('finish', stop);
+  return send;
 }
 
 async function runTurn(req, res, messages, existingSend, executed = []) {
@@ -636,4 +646,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 });
 
 module.exports = router;
-module.exports._test = { signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, UPLOAD_TYPES };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, UPLOAD_TYPES };
