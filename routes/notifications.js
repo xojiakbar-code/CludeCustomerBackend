@@ -9,6 +9,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { ensureSubscriptionNotification } = require('../services/subscriptionNotification');
 const { ensureAbsenceWarnings } = require('../utils/absenceWarnings');
+const { ensureZararGoalNotification } = require('../utils/goalAlert');
 
 // Kichik / katta harf farqini hisobga olib, qiymatni olish
 function pick(obj, ...names) {
@@ -129,6 +130,21 @@ router.post('/mark-all-read', authAdminCustomer, async (req, res) => {
         res.json({ success: true, message: `${count} ta belgilandi` });
     } catch (error) {
         console.error('Mark-all-read error:', error.message);
+        res.status(500).json({ success: false, message: 'Xatolik!' });
+    }
+});
+
+// ============================================================
+// POST /api/notifications/goal-alert — Hisobotlar "Maqsad":
+// zarar belgilangan summaga yetsa Bildirishnomalarga 1 marta
+// xabar (dedup backendda). DIQQAT: /:id/read dan OLDIN turishi shart!
+// ============================================================
+router.post('/goal-alert', authAdminCustomer, async (req, res) => {
+    try {
+        const result = await ensureZararGoalNotification(req.user, req.body || {});
+        res.json({ success: true, ...result });
+    } catch (error) {
+        console.error('Goal alert error:', error.message);
         res.status(500).json({ success: false, message: 'Xatolik!' });
     }
 });
