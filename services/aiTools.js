@@ -108,7 +108,7 @@ const TOOLS = [
   { name: 'add_notification', icon: 'bell-plus', write: true, label: 'Bildirishnoma yozayapman', source: 'Bildirishnomalar', description: 'O\'ziga bildirishnoma qo\'shish.', schema: S({ title: str('Sarlavha'), message: str('Matn') }) },
   { name: 'delete_record', icon: 'trash-2', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
   { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }) },
-  { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
+  { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (bepul Pollinations, kalit kerak emas; Gemini/OpenAI kaliti bo'lsa o'sha ishlatiladi). Promptni batafsil inglizcha yoz.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
   { name: 'make_chart', icon: 'chart-pie', label: 'Grafik chizayapman', source: 'Grafik', description: "Chatda grafik chizish: line=chiziqli (trend), bar=ustunli (taqqoslash), pie/donut=doiraviy (ulush %). labels: nomlar/yillar, series: [{name,data:[sonlar]}], bitta qator bo'lsa data:[sonlar]. CRM raqamlarini avval o'qish vositasidan ol, to'qima.", schema: S({ type: { type: 'string', enum: ['line', 'bar', 'pie', 'donut'] }, title: str('Grafik sarlavhasi'), labels: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'number' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } }, unit: str("Birlik: so'm, %, mlrd, ta") }) },
   { name: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Internet (DuckDuckGo / Bing / Wikipedia)', description: "Internetdan real vaqt qidiruv: fakt, kompaniya/mahsulot egasi, narx, limit, statistika, yangilik — javobdan OLDIN chaqir. Natijalar [1][2] raqamli manbalar bilan keladi, javobda shu raqamlar bilan iqtibos qil.", schema: S({ query: str('Qidiruv so\'rovi (aniq, kerak bo\'lsa inglizcha kalit so\'zlar bilan)'), count: num('Natijalar soni (maks 6)') }) },
   { name: 'fetch_page', icon: 'file-text', label: 'Sahifani ochib o\'qiyapman', source: 'Internet sahifasi', description: "web_search natijasidagi sahifani ochib matnini olish (snippet yetarli bo'lmasa, masalan narx/limit jadvali).", schema: S({ url: str('Sahifa URL (qidiruv natijasidan)') }) },
@@ -398,14 +398,14 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       return { data: { found: images.length, titles: images.map(i => i.title), note: 'Rasmlar chatda ko\'rsatildi. Foydalanuvchiga qisqa ayt, URL yozma.' }, summary: `${images.length} ta rasm topildi (${images[0].source})`, images };
     }
     case 'generate_image': {
-      const { generateImage, canGenerateImage } = require('./aiProviders');
-      if (canGenerateImage(ctx.provider) && ctx.key) {
+      const { generateImage } = require('./aiProviders');
+      try {
         const img = await generateImage({ provider: ctx.provider, key: ctx.key, prompt: a.prompt });
         return { data: { generated: true, note: 'Rasm chatda ko\'rsatildi. Qisqa tasdiqla, URL yozma.' }, summary: 'Rasm yaratildi (' + img.source + ')', images: [img] };
-      }
+      } catch (e) { /* Pollinations ham ishlamadi — qidiruv zaxira */ }
       const images = await searchImages(a.prompt, 3, null, ctx.onProgress);
-      if (!images.length) throw new Error('Bu provayder rasm yasay olmaydi va qidiruvda ham topilmadi. Gemini kaliti ulasangiz generatsiya ishlaydi.');
-      return { data: { generated: false, fallback: 'search', note: 'Provayder rasm yasay olmaydi, o\'rniga ochiq rasmlardan topib qo\'ydim deb ayt.' }, summary: 'Generatsiya yo\'q — qidiruvdan ' + images.length + ' ta rasm qo\'yildi', images };
+      if (!images.length) throw new Error('Rasm yaratib bo\'lmadi (Pollinations limiti) va qidiruvda ham topilmadi. Birozdan keyin qayta urining.');
+      return { data: { generated: false, fallback: 'search', note: 'Generatsiya hozir ishlamadi, o\'rniga ochiq rasmlardan topib qo\'ydim deb ayt.' }, summary: 'Generatsiya ishlamadi — qidiruvdan ' + images.length + ' ta rasm qo\'yildi', images };
     }
     case 'make_chart': {
       const chart = normalizeChart(a);

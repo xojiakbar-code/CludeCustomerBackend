@@ -192,11 +192,36 @@ async function callAnthropic({ model, key, system, messages, tools, fetchImpl, m
 
 const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, provider: 'openai' }), groq: o => callOpenAICompat({ ...o, provider: 'groq' }), anthropic: callAnthropic };
 
-// Rasm generatsiya: Gemini (gemini-2.5-flash-image) / OpenAI (gpt-image-1).
-// Groq va Claude rasm yasay olmaydi — chaqiruvchi qidiruvga tushadi.
+// Rasm generatsiya: Gemini/OpenAI kaliti bo'lsa o'sha, aks holda (Groq/Claude,
+// kalit yo'q yoki xato) bepul Pollinations — kalitsiz, cheksiz.
+// Qaytgan data: URL routes/ai.js persistImages orqali R2 ga yuklanadi.
+async function generateImagePollinations(prompt, fetchImpl) {
+  const seed = Math.floor(Math.random() * 1000000);
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&seed=${seed}&nologo=true`;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, 10000)); // bepul limit: 10s kutib qayta
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    try {
+      const res = await (fetchImpl || fetch)(url, { signal: ctrl.signal, redirect: 'follow' });
+      const mime = (res.headers.get('content-type') || '').split(';')[0].trim();
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (res.ok && /^image\/(jpeg|png|webp)$/.test(mime) && buffer.length > 3000 && buffer.length <= 8 * 1024 * 1024) {
+        return { url: `data:${mime};base64,${buffer.toString('base64')}`, title: prompt.slice(0, 80), source: 'Pollinations' };
+      }
+      lastErr = new Error(`Pollinations rasm bermadi (${res.status})`);
+      if (![402, 429, 502, 503].includes(res.status)) break;
+    } catch (e) {
+      lastErr = e.name === 'AbortError' ? new Error('Pollinations 60 soniyada javob bermadi') : e;
+    } finally { clearTimeout(timer); }
+  }
+  throw lastErr || new Error('Pollinations rasm bermadi');
+}
 async function generateImage({ provider, key: rawKey, prompt, fetchImpl }) {
   const key = cleanKey(rawKey);
-  if (provider === 'gemini') {
+  try {
+  if (provider === 'gemini' && key) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_MODELS.gemini}:generateContent`;
     const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }, fetchImpl);
     if (status !== 200 || !json) throw providerError('gemini', status, text, headers);
@@ -205,7 +230,7 @@ async function generateImage({ provider, key: rawKey, prompt, fetchImpl }) {
     if (!img) throw new Error("Gemini rasm qaytarmadi. Boshqacha yozib ko'ring.");
     return { url: `data:${img.inlineData.mimeType || 'image/png'};base64,${img.inlineData.data}`, title: prompt.slice(0, 80), source: 'Gemini (generatsiya)' };
   }
-  if (provider === 'openai') {
+  if (provider === 'openai' && key) {
     const { status, json, text, headers } = await postJson('https://api.openai.com/v1/images/generations', { Authorization: 'Bearer ' + key }, { model: IMAGE_MODELS.openai, prompt, size: '1024x1024', n: 1 }, fetchImpl);
     if (status !== 200 || !json) throw providerError('openai', status, text, headers);
     const d = json.data?.[0] || {};
@@ -213,9 +238,10 @@ async function generateImage({ provider, key: rawKey, prompt, fetchImpl }) {
     if (!url) throw new Error("OpenAI rasm qaytarmadi.");
     return { url, title: prompt.slice(0, 80), source: 'OpenAI (generatsiya)' };
   }
-  return null; // qo'llab-quvvatlanmaydi
+  } catch (e) { /* kalitli provayder xato berdi — Pollinations ga tushamiz */ }
+  return generateImagePollinations(prompt, fetchImpl);
 }
-const canGenerateImage = provider => provider === 'gemini' || provider === 'openai';
+const canGenerateImage = () => true; // Pollinations har doim zaxira
 async function callProvider(opts) {
   const fn = CALLERS[opts.provider];
   if (!fn) throw new Error('Noma\'lum provayder: ' + opts.provider);
