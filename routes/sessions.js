@@ -207,6 +207,56 @@ router.post('/check-password', authAdminCustomer, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────
+// PUT /api/auth/change-password — o'z parolini almashtirish
+// Joriy parol tekshiriladi, yangi parol kamida 8 belgi.
+// Muvaffaqiyatda joriyidan boshqa barcha sessiyalar tugatiladi.
+// ─────────────────────────────────────────────────────────────
+router.put('/change-password', authAdminCustomer, async (req, res) => {
+    try {
+        const { currentPassword, newPassword } = req.body || {};
+        if (!currentPassword || !newPassword) {
+            return res.status(400).json({ success: false, message: 'Joriy va yangi parol majburiy!' });
+        }
+        if (String(newPassword).length < 8) {
+            return res.status(400).json({ success: false, message: 'Yangi parol kamida 8 ta belgidan iborat bo\'lishi kerak!' });
+        }
+        if (String(newPassword) === String(currentPassword)) {
+            return res.status(400).json({ success: false, message: 'Yangi parol joriy paroldan farq qilishi kerak!' });
+        }
+
+        const { data: user } = await supabase.from('admincustomers').select('*').eq('id', String(req.userId)).maybeSingle();
+        if (!user) return res.status(404).json({ success: false, message: 'Topilmadi!' });
+
+        const isMatch = await bcrypt.compare(String(currentPassword), user.password);
+        if (!isMatch) return res.status(401).json({ success: false, message: 'Joriy parol noto\'g\'ri!' });
+
+        const hashed = await bcrypt.hash(String(newPassword), 10);
+        const { data: updated, error } = await supabase
+            .from('admincustomers')
+            .update({ password: hashed, updatedat: new Date().toISOString() })
+            .eq('id', String(req.userId))
+            .select('id');
+        if (error || !updated || !updated.length) {
+            return res.status(500).json({ success: false, message: 'Parol saqlanmadi, qayta urinib ko\'ring!' });
+        }
+
+        // Boshqa qurilmalardagi sessiyalar tugatiladi, joriysi qoladi
+        let terminated = 0;
+        try {
+            const { settings } = await loadSettings(req.userId);
+            const others = sessionsOf(settings).filter(s => String(s.id) !== String(req.sessionId)).map(s => s.id);
+            if (others.length) await saveSettings(req.userId, revokeSessions(settings, others));
+            terminated = others.length;
+        } catch (e) { console.warn('Sessiyalarni tugatish:', e.message); }
+
+        res.json({ success: true, message: 'Parol almashtirildi!', terminatedSessions: terminated });
+    } catch (error) {
+        console.error('❌ Change password:', error);
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
 // DELETE /api/auth/delete-account
 // ─────────────────────────────────────────────────────────────
 router.delete('/delete-account', authAdminCustomer, async (req, res) => {
