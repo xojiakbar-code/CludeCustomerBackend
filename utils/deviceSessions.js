@@ -44,13 +44,19 @@ function parseUserAgent(ua) {
 
 // ---------- IP ----------
 function clientIp(req) {
-    const xff = req.headers && req.headers['x-forwarded-for'];
-    let ip = '';
-    if (xff) ip = String(xff).split(',')[0].trim();
-    if (!ip) ip = req.ip || (req.connection && req.connection.remoteAddress) || '';
-    ip = String(ip).trim();
-    if (ip.startsWith('::ffff:')) ip = ip.slice(7);
-    return ip;
+    const h = (req && req.headers) || {};
+    // b82: haqiqiy mijoz IP — cf/true-client birinchi, keyin xff zanjiridan
+    // birinchi OCHIQ IPv4 (IPv6 WARP/proksi manzili emas), bo'lmasa ochiq IPv6.
+    const cands = [];
+    [h['cf-connecting-ip'], h['true-client-ip'], h['x-real-ip']].forEach(v => { if (v) cands.push(String(v).split(',')[0].trim()); });
+    if (h['x-forwarded-for']) String(h['x-forwarded-for']).split(',').forEach(v => cands.push(v.trim()));
+    if (req.ip) cands.push(String(req.ip).trim());
+    if (req.connection && req.connection.remoteAddress) cands.push(String(req.connection.remoteAddress).trim());
+    const clean = cands.map(ip => ip.startsWith('::ffff:') ? ip.slice(7) : ip).filter(Boolean);
+    const isV4 = ip => /^\d{1,3}(\.\d{1,3}){3}$/.test(ip);
+    return clean.find(ip => isV4(ip) && !isPrivateIp(ip))
+        || clean.find(ip => !isPrivateIp(ip))
+        || clean[0] || '';
 }
 
 function isPrivateIp(ip) {

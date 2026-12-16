@@ -391,6 +391,12 @@ function trimMessages(messages, provider) {
   });
   return [...prior, ...current];
 }
+function systemFor82(lang) {
+  const l = ['uz','ru','en'].includes(lang) ? lang : 'uz';
+  if (l === 'uz') return SYSTEM;
+  const name = l === 'ru' ? 'русском языке' : 'English';
+  return SYSTEM + '\n- MUHIM: Javobni FAQAT ' + name + ' yoz (foydalanuvchi interfeys tili shu). Plan qadamlarini ham shu tilda yoz. Isming so\'ralsa shu tilda "Men Luna" ma\'nosida javob ber (masalan ruscha: «Я Luna», inglizcha: "I am Luna"). Summa formati saqlanadi.';
+}
 function fallbackModel(provider, model) {
   if (provider === 'groq') {
     if (model === 'openai/gpt-oss-120b') return 'openai/gpt-oss-20b';
@@ -402,9 +408,9 @@ function fallbackModel(provider, model) {
 }
 const sleep = ms => new Promise(rs => setTimeout(rs, ms));
 // 429: kutib qayta urinish (jonli xabar bilan), keyin boshqa modelga o'tish
-async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl, maxTokens }) {
+async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl, maxTokens, lang }) {
   let cur = model, retries = 0, totalWait = 0, fellBack = false, validationRetried = false;
-  let curTools = tools, curSystem = SYSTEM;
+  let curTools = tools, curSystem = systemFor82(lang);
   for (;;) {
     try {
       const r = await callProvider({ provider, model: cur, key, system: curSystem, messages, tools: curTools, fetchImpl, maxTokens });
@@ -414,7 +420,7 @@ async function callWithRetry({ provider, model, key, messages, tools, send, slee
       if (e.status === 400 && e.toolValidation && !validationRetried) {
         validationRetried = true;
         curTools = (tools || []).filter(t => t.name !== 'plan');
-        curSystem = SYSTEM + "\n[Ichki tuzatish: oldingi vosita chaqiruvi sxemaga mos kelmadi. Endi plan vositasini chaqirma; boshqa vositalarni aniq sxema bo'yicha, barcha kerakli maydonlar bilan chaqir.]";
+        curSystem = systemFor82(lang) + "\n[Ichki tuzatish: oldingi vosita chaqiruvi sxemaga mos kelmadi. Endi plan vositasini chaqirma; boshqa vositalarni aniq sxema bo'yicha, barcha kerakli maydonlar bilan chaqir.]";
         if (send) send({ type: 'thinking', label: 'Davom etyapman...' });
         continue;
       }
@@ -491,7 +497,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
       if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : 'Reja tuzayapman...' });
-      const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages, provider), tools, send, maxTokens });
+      const { r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens });
       if (!r.toolCalls.length) {
         // Kod/javob limitda kesilgan (yoki kod bloki yopilmagan) — avtomatik davom ettirish
         const partText = String(r.text || '');
