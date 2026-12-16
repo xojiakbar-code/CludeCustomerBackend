@@ -381,7 +381,9 @@ function mainSettingsView(s) {
 }
 
 async function saveMainSettings(userId, s, patch) {
-    const newSettings = { ...s, ...patch };
+    const fresh = await getAdminSettings(userId);
+    const base = fresh && fresh.admin ? fresh.s : s;
+    const newSettings = { ...base, ...patch };
     const { data: rows, error } = await supabase
         .from('admincustomers')
         .update({ telegramsettings: newSettings, updatedat: new Date().toISOString() })
@@ -708,7 +710,7 @@ router.put('/map-center', authAdminCustomer, async (req, res) => {
                     fromLat: parseFloat(r.fromLat), fromLng: parseFloat(r.fromLng),
                     toLat: parseFloat(r.toLat), toLng: parseFloat(r.toLng),
                     distance: parseFloat(r.distance) || 0,
-                    duration: parseFloat(r.duration) || 0,
+                    duration: (parseFloat(r.distance) || 0) > 0 ? Math.round((parseFloat(r.distance) || 0) / (5000 / 3600)) : 0, // piyoda 5 km/soat
                     fallback: !!r.fallback,
                     geometry: r.geometry.slice(0, 2000).map(p => [parseFloat(p[0]), parseFloat(p[1])])
                         .filter(p => isFinite(p[0]) && isFinite(p[1]))
@@ -722,7 +724,12 @@ router.put('/map-center', authAdminCustomer, async (req, res) => {
             updatedat: new Date().toISOString()
         };
         await saveMainSettings(req.userId, s, { mapCenter });
-        res.json({ success: true, message: 'Xarita saqlandi!', mapCenter });
+        const verify = await getAdminSettings(req.userId);
+        const saved = verify.s && verify.s.mapCenter;
+        if (!saved || Math.abs(parseFloat(saved.lat) - lat) > 1e-9 || Math.abs(parseFloat(saved.lng) - lng) > 1e-9 || parseInt(saved.radius, 10) !== radius) {
+            return res.status(500).json({ success: false, message: 'Xarita saqlanmadi, qayta urining!' });
+        }
+        res.json({ success: true, message: 'Xarita saqlandi!', mapCenter: saved });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
     }
