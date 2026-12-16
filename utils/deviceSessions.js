@@ -70,36 +70,51 @@ function isPrivateIp(ip) {
     return false;
 }
 
+// IP sifati: ochiq IPv4 (3) > ochiq IPv6/WARP (2) > xususiy (1) > yo'q (0)
+// Yaxshi IP/geo yomonrog'i bilan hech qachon ustiga yozilmaydi (b83).
+function ipQuality(ip) {
+    if (!ip) return 0;
+    if (isPrivateIp(ip)) return 1;
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? 3 : 2;
+}
+
 // ---------- Geo (bepul, keshlangan) ----------
-const geoCache = new Map(); // ip -> {location, at}
+const geoCache = new Map(); // ip -> {geo:{city,country,label}, at}
 const COUNTRY_UZ = { Uzbekistan: "O'zbekiston", Kazakhstan: "Qozog'iston", Kyrgyzstan: "Qirg'iziston", Tajikistan: 'Tojikiston', Turkmenistan: 'Turkmaniston', Russia: 'Rossiya', Turkey: 'Turkiya' };
 
-async function geoLookup(ip, fetchImpl) {
-    if (isPrivateIp(ip)) return 'Mahalliy tarmoq';
+async function geoLookupDetailed(ip, fetchImpl) {
+    if (isPrivateIp(ip)) return { city: null, country: null, label: 'Mahalliy tarmoq' };
     const cached = geoCache.get(ip);
-    if (cached && Date.now() - cached.at < 24 * 60 * 60 * 1000) return cached.location;
+    if (cached && Date.now() - cached.at < 24 * 60 * 60 * 1000) return cached.geo;
     const doFetch = fetchImpl || global.fetch;
-    let location = null;
+    let geo = null;
     try {
         const r = await doFetch(`http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,city,regionName`, { signal: AbortSignal.timeout(1500) });
         const j = await r.json();
-        if (j && j.status === 'success') {
-            const country = COUNTRY_UZ[j.country] || j.country || '';
-            location = [j.city || j.regionName, country].filter(Boolean).join(', ') || null;
+        if (j && j.status === 'success' && (j.city || j.regionName || j.country)) {
+            const country = COUNTRY_UZ[j.country] || j.country || null;
+            const city = j.city || j.regionName || null;
+            geo = { city, country, label: [city, country].filter(Boolean).join(', ') || null };
         }
     } catch (e) { /* keyingi manba */ }
-    if (!location) {
+    if (!geo) {
         try {
             const r = await doFetch(`https://ipwho.is/${encodeURIComponent(ip)}`, { signal: AbortSignal.timeout(1500) });
             const j = await r.json();
             if (j && j.success !== false && (j.city || j.country)) {
-                const country = COUNTRY_UZ[j.country] || j.country || '';
-                location = [j.city || j.region, country].filter(Boolean).join(', ') || null;
+                const country = COUNTRY_UZ[j.country] || j.country || null;
+                const city = j.city || j.region || null;
+                geo = { city, country, label: [city, country].filter(Boolean).join(', ') || null };
             }
         } catch (e) { /* joylashuv noma'lum qoladi */ }
     }
-    if (location) geoCache.set(ip, { location, at: Date.now() });
-    return location;
+    if (geo && geo.label) geoCache.set(ip, { geo, at: Date.now() });
+    return geo;
+}
+
+async function geoLookup(ip, fetchImpl) {
+    const geo = await geoLookupDetailed(ip, fetchImpl);
+    return geo ? geo.label : null;
 }
 
 // ---------- Sessiya id ----------
@@ -148,11 +163,20 @@ function upsertSession(sessions, entry, now = new Date()) {
     const idx = list.findIndex(s => String(s.id) === String(entry.id));
     if (idx >= 0) {
         const prev = list[idx];
+        // b83: yaxshi IP (ochiq IPv4) va uning geo'si WARP IPv6/noma'lum
+        // bilan ustiga yozilmaydi — eslab qolinadi. Teng/yaxshi sifatda
+        // yangi IP olinadi, geo topilmasa eski joylashuv qoladi.
+        const keepPrevIp = ipQuality(prev.ip) > ipQuality(entry.ip);
+        const ip = keepPrevIp ? prev.ip : (entry.ip || prev.ip || null);
+        const usePrevGeo = keepPrevIp || !entry.location;
         list[idx] = {
             ...prev, ...entry,
+            ip,
             name: prev.name || entry.name || null,
             firstSeen: prev.firstSeen || iso,
-            location: entry.location || prev.location || null,
+            location: usePrevGeo ? (prev.location || entry.location || null) : entry.location,
+            locationCity: usePrevGeo ? (prev.locationCity || entry.locationCity || null) : (entry.locationCity || null),
+            locationCountry: usePrevGeo ? (prev.locationCountry || entry.locationCountry || null) : (entry.locationCountry || null),
             lastSeen: iso
         };
     } else {
@@ -182,43 +206,57 @@ async function loadSettings(userId) {
 
 async function saveSettings(userId, settings) {
     const { supabase } = require('../config/supabase');
-    const { error } = await supabase.from('admincustomers')
+    const { data, error } = await supabase.from('admincustomers')
         .update({ telegramsettings: settings, updatedat: new Date().toISOString() })
-        .eq('id', String(userId));
+        .eq('id', String(userId))
+        .select('id, telegramsettings');
     if (error) throw new Error(error.message);
+    if (!data || !data.length) throw new Error('Admin topilmadi, sessiya saqlanmadi!');
+    return parseSettings(data[0]);
 }
 
-// Login / qurilmalar sahifasida joriy sessiyani yozish
+// Login / qurilmalar sahifasida joriy sessiyani yozish (b83):
+// - har safar bazadan YANGI o'qib yoziladi (eski nusxa boshqa yozuvlarni
+//   bosib ketmaydi), lastSeen har ochilishda yangilanadi (throttle yo'q)
+// - yozuv qayta o'qib tekshiriladi; yo'qolgan bo'lsa bir marta qayta uriniladi
 async function recordSession(userId, req, sid, knownSettings) {
     const ip = clientIp(req);
     const ua = parseUserAgent(req.headers && req.headers['user-agent']);
-    const settings = knownSettings || (await loadSettings(userId)).settings;
-    const existing = sessionsOf(settings).find(s => String(s.id) === String(sid));
-    let location = existing && existing.ip === ip ? existing.location : null;
-    if (!location) location = await geoLookup(ip);
-    const entry = {
-        id: String(sid),
-        name: existing ? existing.name || null : null,
-        deviceName: ua.deviceName,
-        browser: ua.browser,
-        os: ua.os,
-        deviceType: ua.deviceType,
-        ip: ip || null,
-        location: location || null
-    };
-    // Har 30 soniyada yozib bazani bezovta qilmaymiz: o'zgarish bo'lmasa
-    // va oxirgi yozuv 5 daqiqadan yangi bo'lsa — saqlamaymiz.
-    if (existing && existing.ip === entry.ip && existing.location &&
-        Date.now() - new Date(existing.lastSeen || 0).getTime() < 5 * 60 * 1000) {
-        return settings;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        let settings;
+        try { settings = (await loadSettings(userId)).settings; }
+        catch (e) { settings = knownSettings || {}; }
+        const existing = sessionsOf(settings).find(s => String(s.id) === String(sid));
+        // Yangi IP eskidan yomon bo'lsa geo ham eskisi qoladi (upsert hal qiladi)
+        let geo = null;
+        if (ip && ipQuality(ip) >= ipQuality(existing && existing.ip)) {
+            geo = (existing && existing.ip === ip && existing.location)
+                ? { city: existing.locationCity || null, country: existing.locationCountry || null, label: existing.location }
+                : await geoLookupDetailed(ip);
+        }
+        const entry = {
+            id: String(sid),
+            name: existing ? existing.name || null : null,
+            deviceName: ua.deviceName,
+            browser: ua.browser,
+            os: ua.os,
+            deviceType: ua.deviceType,
+            ip: ip || null,
+            location: geo ? geo.label : null,
+            locationCity: geo ? geo.city : null,
+            locationCountry: geo ? geo.country : null
+        };
+        const next = { ...settings, deviceSessions: upsertSession(sessionsOf(settings), entry) };
+        const saved = await saveSettings(userId, next);
+        const check = sessionsOf(saved).find(s => String(s.id) === String(sid));
+        const want = next.deviceSessions.find(s => String(s.id) === String(sid));
+        if (check && want && check.ip === want.ip && check.lastSeen === want.lastSeen) return saved;
+        if (attempt === 1) return saved; // ikkinchi urinishda ham bo'lmasa — borini qaytaramiz
     }
-    const next = { ...settings, deviceSessions: upsertSession(sessionsOf(settings), entry) };
-    await saveSettings(userId, next);
-    return next;
 }
 
 module.exports = {
-    MAX_SESSIONS, parseUserAgent, clientIp, isPrivateIp, geoLookup,
+    MAX_SESSIONS, parseUserAgent, clientIp, isPrivateIp, ipQuality, geoLookup, geoLookupDetailed,
     legacySessionId, sessionIdOf, parseSettings, sessionsOf, revokedOf,
     isRevoked, pruneSessions, upsertSession, revokeSessions,
     loadSettings, saveSettings, recordSession

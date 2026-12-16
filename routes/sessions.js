@@ -85,7 +85,10 @@ router.get('/sessions', authAdminCustomer, async (req, res) => {
             deviceType: s.deviceType || 'desktop',
             ip: s.ip || null,
             location: s.location || null,
+            locationCity: s.locationCity || null,
+            locationCountry: s.locationCountry || null,
             firstSeen: s.firstSeen || null,
+            lastSeen: s.lastSeen || s.firstSeen || null,
             lastActive: s.lastSeen || s.firstSeen || null,
             isCurrent: String(s.id) === String(currentId),
             appVersion: 'CludeCRM'

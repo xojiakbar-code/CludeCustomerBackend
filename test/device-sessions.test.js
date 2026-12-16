@@ -1,7 +1,7 @@
 // Qurilma sessiyalari: yozish/ro'yxat/bekor qilish sof mantiq testi
 const assert = require('assert');
 const {
-    parseUserAgent, clientIp, isPrivateIp, geoLookup, legacySessionId,
+    parseUserAgent, clientIp, isPrivateIp, ipQuality, geoLookup, geoLookupDetailed, legacySessionId,
     upsertSession, revokeSessions, isRevoked, pruneSessions, MAX_SESSIONS
 } = require('../utils/deviceSessions');
 
@@ -74,5 +74,27 @@ function t(name, fn) { return Promise.resolve().then(fn).then(() => { passed++; 
         assert.ok(!isRevoked(next, 'b'));
         assert.strictEqual(next.telegramBotToken, 'enc'); // boshqa sozlamalar saqlanadi
     });
-    console.log(`\n${passed}/9 test o'tdi`);
+    await t('b83 merge: ochiq IPv4+geo WARP IPv6 bilan ustiga yozilmaydi, lastSeen yangilanadi', () => {
+        let list = upsertSession([], { id: 'a', ip: '84.54.1.2', location: "Toshkent, O'zbekiston", locationCity: 'Toshkent', locationCountry: "O'zbekiston" }, new Date('2026-12-16T10:00:00Z'));
+        list = upsertSession(list, { id: 'a', ip: '2a06:98c0:3600::103', location: 'London, United Kingdom', locationCity: 'London', locationCountry: 'United Kingdom' }, new Date('2026-12-16T19:00:00Z'));
+        assert.strictEqual(list[0].ip, '84.54.1.2');
+        assert.strictEqual(list[0].location, "Toshkent, O'zbekiston");
+        assert.strictEqual(list[0].locationCity, 'Toshkent');
+        assert.strictEqual(list[0].firstSeen, '2026-12-16T10:00:00.000Z');
+        assert.strictEqual(list[0].lastSeen, '2026-12-16T19:00:00.000Z');
+    });
+    await t('b83 merge: IPv6 dan IPv4 ga yaxshilanadi, geo noma\'lum bo\'lsa eski joy qoladi', () => {
+        let list = upsertSession([], { id: 'a', ip: '2a06:98c0:3600::103', location: 'London, United Kingdom' }, new Date('2026-12-16T10:00:00Z'));
+        list = upsertSession(list, { id: 'a', ip: '84.54.1.2', location: null }, new Date('2026-12-16T11:00:00Z'));
+        assert.strictEqual(list[0].ip, '84.54.1.2');
+        assert.strictEqual(list[0].location, 'London, United Kingdom');
+        assert.ok(ipQuality('84.54.1.2') > ipQuality('2a06:98c0:3600::103'));
+        assert.ok(ipQuality('2a06:98c0:3600::103') > ipQuality('192.168.1.2'));
+    });
+    await t('b83 geo detailed: city/country/label', async () => {
+        const fakeFetch = async () => ({ json: async () => ({ status: 'success', city: 'Andijan', country: 'Uzbekistan' }) });
+        const g = await geoLookupDetailed('84.54.7.7', fakeFetch);
+        assert.deepStrictEqual(g, { city: 'Andijan', country: "O'zbekiston", label: "Andijan, O'zbekiston" });
+    });
+    console.log(`\n${passed}/12 test o'tdi`);
 })().catch(e => { console.error(e); process.exit(1); });
