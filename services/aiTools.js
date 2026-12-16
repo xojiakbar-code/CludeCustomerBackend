@@ -110,7 +110,7 @@ const TOOLS = [
   { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }) },
   { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
   { name: 'make_chart', icon: 'chart-pie', label: 'Grafik chizayapman', source: 'Grafik', description: "Chatda grafik chizish: line=chiziqli (trend), bar=ustunli (taqqoslash), pie/donut=doiraviy (ulush %). labels: nomlar/yillar, series: [{name,data:[sonlar]}], bitta qator bo'lsa data:[sonlar]. CRM raqamlarini avval o'qish vositasidan ol, to'qima.", schema: S({ type: { type: 'string', enum: ['line', 'bar', 'pie', 'donut'] }, title: str('Grafik sarlavhasi'), labels: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'number' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } }, unit: str("Birlik: so'm, %, mlrd, ta") }) },
-  { name: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Internet (DuckDuckGo / Bing / Wikipedia)', description: "Internetdan real vaqt qidiruv: fakt, kompaniya/mahsulot egasi, narx, limit, statistika, yangilik — javobdan OLDIN chaqir. Natijalar [1][2] raqamli manbalar bilan keladi, javobda shu raqamlar bilan iqtibos qil.", schema: S({ query: str('Qidiruv so\'rovi (aniq, kerak bo\'lsa inglizcha kalit so\'zlar bilan)'), count: num('Natijalar soni (default 8)') }) },
+  { name: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Internet (DuckDuckGo / Bing / Wikipedia)', description: "Internetdan real vaqt qidiruv: fakt, kompaniya/mahsulot egasi, narx, limit, statistika, yangilik — javobdan OLDIN chaqir. Natijalar [1][2] raqamli manbalar bilan keladi, javobda shu raqamlar bilan iqtibos qil.", schema: S({ query: str('Qidiruv so\'rovi (aniq, kerak bo\'lsa inglizcha kalit so\'zlar bilan)'), count: num('Natijalar soni (maks 6)') }) },
   { name: 'fetch_page', icon: 'file-text', label: 'Sahifani ochib o\'qiyapman', source: 'Internet sahifasi', description: "web_search natijasidagi sahifani ochib matnini olish (snippet yetarli bo'lmasa, masalan narx/limit jadvali).", schema: S({ url: str('Sahifa URL (qidiruv natijasidan)') }) },
 ];
 const toolByName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
@@ -187,6 +187,44 @@ function describeAction(name, rawArgs = {}) {
   const amt = a.amount || a.monthlyPayment || a.salary;
   const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
   return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
+}
+
+// ── Qidiruv iqtisodi: bitta turnda odatda 1 ta web_search (Groq TPM tejash) ──
+const QUERY_STOP = new Set(['the','and','for','with','what','how','much','many','per','qancha','qaysi','kim','nima','uchun','bilan','haqida','beradi','boladi',"bo'ladi",'free','tier']);
+function queryTokens(q) {
+  return new Set(String(q || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/[^a-z0-9' ]/g, ' ')
+    .split(/\s+/).filter(w => (w.length > 2 || /\d/.test(w)) && !QUERY_STOP.has(w)));
+}
+function querySimilarity(a, b) {
+  const A = queryTokens(a), B = queryTokens(b);
+  if (!A.size || !B.size) return 0;
+  let inter = 0; for (const w of A) if (B.has(w)) inter++;
+  return inter / Math.min(A.size, B.size); // containment: biri ikkinchisining ichida bo'lsa ham o'xshash
+}
+// null = qidirishga ruxsat; aks holda blok sababi. 2-qidiruv faqat: 1-si <3 natija
+// bergan bo'lsa yoki foydalanuvchi ko'p mavzuli savol bergan (ctx.turn.multiTopic) va so'rov o'xshash bo'lmasa.
+function searchGate(turn, query) {
+  const searches = turn?.searches || [];
+  if (!searches.length) return null;
+  if (searches.some(s => querySimilarity(s.query, query) >= 0.5)) return 'similar';
+  const last = searches[searches.length - 1];
+  if (last.count < 3) return null;
+  if (turn.multiTopic && searches.length < 3) return null;
+  return 'enough';
+}
+const SEARCH_BLOCK_NOTE = "Qayta qidirma: shu turnda allaqachon qidirilgan, oldingi manbalar [1][2]... yetarli. Endi o'shalardan javob yoz.";
+// Modelga ixcham natija: top 6, snippet <=220, jami <=1800 belgi
+function compactSearchData(query, results) {
+  let items = results.slice(0, 6).map(r => ({ n: r.n, title: String(r.title || '').slice(0, 90), domain: r.domain, snippet: String(r.snippet || '').slice(0, 220) }));
+  const note = "Javobni SHU natijalardan yoz, har faktga [1] [2] iqtibos qo'y. Qayta web_search chaqirma — bitta qidiruv yetarli. Snippet yetmasa fetch_page bilan eng mos sahifani och. Manbalar chatda avtomatik chiqadi, URL ro'yxatini takrorlama.";
+  let data = { query: String(query || '').slice(0, 80), results: items, note };
+  while (JSON.stringify(data).length > 1800 && items.length > 3) { items = items.slice(0, -1); data = { ...data, results: items }; }
+  while (JSON.stringify(data).length > 1800) {
+    const longest = items.reduce((m, x) => (x.snippet.length > (m?.snippet.length || 0) ? x : m), null);
+    if (!longest || longest.snippet.length <= 40) break;
+    longest.snippet = longest.snippet.slice(0, Math.floor(longest.snippet.length * 0.7));
+  }
+  return data;
 }
 
 async function execute(userId, name, rawArgs = {}, ctx = {}) {
@@ -376,17 +414,24 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       return { data: { chartShown: true, type: chart.type, title: chart.title, note: 'Grafik chatda ko\'rsatildi. Endi qisqa xulosa yoz, raqamlarni jadval qilib takrorlama.' }, summary: `Grafik chizildi: ${chart.title} (${typeUz}, ${chart.labels.length} ta nuqta)`, chart };
     }
     case 'web_search': {
-      const results = await webSearch(a.query, a.count || 8, null, ctx.onProgress);
+      ctx.turn = ctx.turn || { searches: [] };
+      ctx.turn.searches = ctx.turn.searches || [];
+      if (searchGate(ctx.turn, a.query)) {
+        return { data: { alreadySearched: true, note: SEARCH_BLOCK_NOTE }, summary: 'Qidiruv takrorlanmadi — oldingi manbalar yetarli', sources: [] };
+      }
+      const results = (await webSearch(a.query, Math.min(6, a.count || 6), null, ctx.onProgress)).slice(0, 6);
+      ctx.turn.searches.push({ query: a.query, count: results.length });
       if (!results.length) throw new Error(`"${a.query}" bo'yicha internetda natija topilmadi. Boshqa so'zlar bilan qayta qidirib ko'r yoki bilmasligingni ayt — to'qima.`);
       return {
-        data: { query: a.query, results, note: 'Javobni SHU natijalardan yoz. Har fakt yoniga manba raqamini [1] [2] qilib qo\'y. Snippet yetarli bo\'lmasa fetch_page bilan eng mos sahifani och. Manbalar kartasi chatda avtomatik chiqadi, URL ro\'yxatini matnda takrorlama.' },
-        summary: `${results.length} ta manba topildi: ${[...new Set(results.map(r => r.domain))].slice(0, 4).join(', ')}`,
+        data: compactSearchData(a.query, results),
+        summary: `${results.length} ta manba topildi`,
         sources: results
       };
     }
     case 'fetch_page': {
       const page = await fetchPage(a.url);
-      return { data: { ...page, note: 'Shu matndan javob yoz va manba raqamini iqtibos qil.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
+      const cap = ctx.provider === 'groq' ? 3000 : 6000;
+      return { data: { title: page.title, url: page.url, domain: page.domain, text: page.text.slice(0, cap), note: 'Shu matndan javob yoz va manba raqamini iqtibos qil. Qayta qidirma.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
     }
     default: throw new Error('Noma\'lum vosita: ' + name);
   }
@@ -557,4 +602,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
+module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };

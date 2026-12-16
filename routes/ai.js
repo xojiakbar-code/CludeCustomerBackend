@@ -7,7 +7,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
-const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps } = require('../services/aiTools');
+const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { uploadToR2, isR2Configured } = require('../config/r2');
@@ -254,7 +254,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM hisoboti (oylik daromad, to'lov usullari ulushi, guruhlar to'lishi, davomat foizi, qarzdorlik) bo'lsa avval o'qish vositasidan HAQIQIY raqamlarni ol, keyin o'shalarni grafik qil — CRM raqamini hech qachon to'qima. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
-- FAKTIK/JORIY savol (kompaniya/mahsulot egasi, kim yaratgan, narx, limit/bepul tarif, statistika, yangilik, sana, versiya, umumiy bilim) bo'lsa AVVAL web_search chaqir, xotirangdan javob berma — xotira xato bo'lishi mumkin (masalan Muse — Meta, Claude — Anthropic, ikkalasi ham OpenAI emas). Javobni qidiruv natijalaridan yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Snippet yetmasa fetch_page bilan eng mos sahifani och (narx/limit jadvali uchun rasmiy docs). Qidiruv natija bermasa "topilmadi" deb ayt, to'qima. CRM savoli, salomlashish, kod yozish va ijodiy topshiriqda web_search kerak emas.
+- FAKTIK/JORIY savol (kompaniya/mahsulot egasi, kim yaratgan, narx, limit/bepul tarif, statistika, yangilik, sana, versiya, umumiy bilim) bo'lsa AVVAL web_search chaqir, xotirangdan javob berma — xotira xato bo'lishi mumkin (masalan Muse — Meta, Claude — Anthropic, ikkalasi ham OpenAI emas). Javobni qidiruv natijalaridan yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Snippet yetmasa fetch_page bilan eng mos sahifani och (narx/limit jadvali uchun rasmiy docs). BITTA web_search yetarli: bir marta qidirib, o'sha natijalardan javob yoz — o'xshash so'rov bilan qayta-qayta qidirma (limit tez tugaydi). Qidiruv natija bermasa "topilmadi" deb ayt, to'qima. CRM savoli, salomlashish, kod yozish va ijodiy topshiriqda web_search kerak emas.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
 // ── Token dietasi: ixcham sxema + vazifaga mos vosita to'plami ──
@@ -356,7 +356,7 @@ function trimMessages(messages) {
     .slice(-4)
     .map(m => ({ role: m.role, content: String(m.content || '').slice(0, 400) }));
   const current = messages.slice(lastUser).map(m => {
-    if (m.role === 'tool') return { ...m, content: truncVal(m.content, (m.name === 'web_search' || m.name === 'fetch_page') ? 4200 : 1000) };
+    if (m.role === 'tool') return { ...m, content: truncVal(m.content, m.name === 'web_search' ? 1900 : m.name === 'fetch_page' ? 3100 : 1000) };
     if (m.role === 'assistant') return { ...m, content: String(m.content || '').slice(0, 600) };
     return m;
   });
@@ -428,6 +428,14 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     const model = normalizeModel(provider, ai.model);
     let tools = selectTools(messages);
     const maxTokens = maxTokensFor(provider, messages);
+    // Qidiruv iqtisodi: turn ichida web_search holati (oldin qidirilgan bo'lsa ham hisobga olinadi)
+    const lastUserText = String([...messages].reverse().find(m => m.role === 'user')?.content || '');
+    let lastUserIdx = -1; messages.forEach((m, i) => { if (m.role === 'user') lastUserIdx = i; });
+    const turnState = {
+      searches: messages.slice(lastUserIdx + 1).filter(m => m.role === 'tool' && m.name === 'web_search' && m.content?.results)
+        .map(m => ({ query: m.content.query || '', count: m.content.results.length })),
+      multiTopic: (lastUserText.match(/\?/g) || []).length >= 2 || /;/.test(lastUserText)
+    };
     let continuations = 0, continuedText = '';
     let expanded = false, injectedIdx = -1;
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
@@ -493,10 +501,15 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           continue;
         }
         if (tool.write) { writes.push(call); continue; }
+        // Takroriy qidiruv: qadam ham chiqarmaymiz, modelga "javob yoz" deymiz (limit tejash)
+        if (call.name === 'web_search' && searchGate(turnState, call.args.query)) {
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { alreadySearched: true, note: SEARCH_BLOCK_NOTE } });
+          continue;
+        }
         const t0 = Date.now();
         send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'sparkles', label: tool.label, source: tool.source, args: call.args });
         try {
-          const out = await execute(req.userId, call.name, call.args, { provider, key, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
+          const out = await execute(req.userId, call.name, call.args, { provider, key, turn: turnState, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
           if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
           if (out.chart) send({ type: 'chart', chart: out.chart });
           if (out.sources?.length) send({ type: 'sources', sources: out.sources });
