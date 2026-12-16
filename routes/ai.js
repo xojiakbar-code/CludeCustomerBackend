@@ -10,8 +10,7 @@ const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
-const { uploadToR2, isR2Configured, R2, BUCKET_NAME, PUBLIC_URL, extractKeyFromUrl } = require('../config/r2');
-const { ListObjectsV2Command, DeleteObjectsCommand } = require('@aws-sdk/client-s3');
+const { uploadToR2, isR2Configured } = require('../config/r2');
 
 const chatLimiter = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Juda ko'p so'rov. Biroz kuting." } });
 
@@ -491,134 +490,6 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
     messages.push({ role: 'tool', toolCallId: act.toolCallId || 'confirm', name: act.name, content });
   }
   await runTurn(req, res, messages, send, executed);
-});
-
-// ── VAQTINCHALIK: eski qidiruv rasmlarini R2 dan tozalash (bir martalik, keyin olib tashlanadi) ──
-const CLEANUP_HASH = 'd5dcf5edf88651d416a93235a3ed7730faae949a2562b8578d375bbd63764781';
-const B57_CUTOFF = Date.parse('2026-12-16T10:20:00Z'); // b57 dan keyin topilgan rasm R2 ga yuklanmaydi
-const SEARCH_SRC = /bing|duckduckgo|yandex|openverse|wikimedia/i;
-const GEN_SRC = /gemini|openai|generat|dall|gpt-image/i;
-async function cleanupInventory() {
-  if (!isR2Configured()) throw new Error('R2 ulanmagan');
-  const objects = [];
-  let token;
-  do {
-    const r = await R2.send(new ListObjectsV2Command({ Bucket: BUCKET_NAME, Prefix: 'luna/', ContinuationToken: token }));
-    for (const o of r.Contents || []) objects.push({ key: o.Key, size: o.Size, lastModified: o.LastModified });
-    token = r.IsTruncated ? r.NextContinuationToken : null;
-  } while (token);
-  // Chat havolalarini yig'ish: telegramsettings.aiChats JSON + aimessages jadvali (bo'lsa)
-  const refs = new Map(); // key -> [{kind, source, title}]
-  const addRef = (url, kind, source, title) => {
-    const key = extractKeyFromUrl(String(url || ''));
-    if (!key) return;
-    if (!refs.has(key)) refs.set(key, []);
-    refs.get(key).push({ kind, source: source || '', title: title || '' });
-  };
-  const scanDisplay = display => {
-    for (const d of display || []) {
-      for (const a of d.attachments || []) addRef(a.url, d.role === 'user' ? 'user-attachment' : 'attachment', '', a.name);
-      for (const im of d.images || []) {
-        const src = String(im.source || '');
-        const kind = SEARCH_SRC.test(src) ? 'search' : (GEN_SRC.test(src) ? 'generated' : 'image-unknown');
-        addRef(im.url, kind, src, im.title); addRef(im.thumb, kind, src, im.title);
-      }
-    }
-  };
-  const { data: admins } = await supabase.from('admincustomers').select('id,telegramsettings');
-  for (const a of admins || []) {
-    let s = a.telegramsettings || {};
-    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
-    for (const c of s?.aiChats?.chats || []) scanDisplay(c.display);
-  }
-  try {
-    const { data: msgs, error } = await supabase.from('aimessages').select('content,attachments').limit(2000);
-    if (!error) for (const m of msgs || []) {
-      if (m.content?.display) scanDisplay([m.content.display]);
-      for (const a of m.attachments || []) addRef(a.url, 'attachment', '', a.name);
-    }
-  } catch (e) { /* jadval yo'q */ }
-  const items = objects.map(o => {
-    const r = refs.get(o.key) || [];
-    const kinds = [...new Set(r.map(x => x.kind))];
-    const before = new Date(o.lastModified).getTime() < B57_CUTOFF;
-    const isImage = /\.(jpe?g|png|webp|gif)$/i.test(o.key);
-    let cls, reason;
-    if (kinds.includes('user-attachment') || kinds.includes('attachment')) { cls = 'keep'; reason = 'foydalanuvchi biriktirgan'; }
-    else if (kinds.includes('generated')) { cls = 'keep'; reason = 'AI generatsiya qilgan'; }
-    else if (kinds.includes('search') && before) { cls = 'delete'; reason = 'b57 dan oldingi qidiruv nusxasi (chatda havolasi bor, o\'chirilgach havola ham tozalanadi)'; }
-    else if (kinds.includes('search')) { cls = 'keep'; reason = 'b57 dan keyin aniq Saqlash bilan saqlangan'; }
-    else if (kinds.length) { cls = 'uncertain'; reason = 'manbasi aniq emas: ' + kinds.join(','); }
-    else if (!isImage) { cls = 'uncertain'; reason = 'havolasiz fayl (rasm emas) — tegilmaydi'; }
-    else if (before) { cls = 'delete'; reason = 'b57 dan oldingi, hech qayerda havolasi yo\'q qidiruv nusxasi'; }
-    else { cls = 'uncertain'; reason = 'b57 dan keyingi havolasiz rasm — yangi yuklama bo\'lishi mumkin'; }
-    return { ...o, refs: r, cls, reason };
-  });
-  return items;
-}
-async function remainingRefs(){
- const out=[]; const {data:admins}=await supabase.from('admincustomers').select('id,telegramsettings');
- for(const a of admins||[]){let s=a.telegramsettings||{}; if(typeof s==='string'){try{s=JSON.parse(s)||{}}catch(e){s={}}}
-  for(const c of s?.aiChats?.chats||[]) for(const d of c.display||[]) for(const im of d.images||[]) if(String(im.url||'').includes('/luna/')) out.push({where:'json',url:im.url,thumb:im.thumb,source:im.source});}
- try{const {data:msgs,error}=await supabase.from('aimessages').select('id,content,attachments').limit(2000);
-  if(!error) for(const m of msgs||[]){for(const im of m.content?.display?.images||[]) if(String(im.url||'').includes('/luna/')) out.push({where:'aimessages',id:m.id,url:im.url,thumb:im.thumb,source:im.source});
-   for(const a of m.attachments||[]) if(String(a.url||'').includes('/luna/')) out.push({where:'aimessages-attachments',id:m.id,url:a.url});}}catch(e){}
- return out;
-}
-async function scrubChatRefs(deletedKeys) {
-  const goneKeys = deletedKeys; const isGone = u => !!u && goneKeys.some(k => String(u).includes(k));
-  let scrubbed = 0;
-  const cleanDisplay = display => (display || []).map(d => {
-    if (!d.images?.length) return d;
-    const kept = d.images.filter(im => !isGone(im.url) && !isGone(im.thumb));
-    scrubbed += d.images.length - kept.length;
-    return { ...d, images: kept };
-  });
-  const { data: admins } = await supabase.from('admincustomers').select('id,telegramsettings');
-  for (const a of admins || []) {
-    let s = a.telegramsettings || {};
-    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { continue; } }
-    if (!s?.aiChats?.chats?.length) continue;
-    const before = JSON.stringify(s.aiChats);
-    s.aiChats.chats = s.aiChats.chats.map(c => ({ ...c, display: cleanDisplay(c.display) }));
-    if (JSON.stringify(s.aiChats) !== before) {
-      await supabase.from('admincustomers').update({ telegramsettings: s }).eq('id', a.id);
-    }
-  }
-  try {
-    const { data: msgs, error } = await supabase.from('aimessages').select('id,content,attachments').limit(2000);
-    if (!error) for (const m of msgs || []) {
-      let changed = false;
-      const content = m.content;
-      if (content?.display?.images?.length) {
-        const kept = content.display.images.filter(im => !isGone(im.url) && !isGone(im.thumb));
-        if (kept.length !== content.display.images.length) { scrubbed += content.display.images.length - kept.length; content.display.images = kept; changed = true; }
-      }
-      if (changed) await supabase.from('aimessages').update({ content }).eq('id', m.id);
-    }
-  } catch (e) { /* jadval yo'q */ }
-  return scrubbed;
-}
-router.post('/r2-cleanup', async (req, res) => {
-  try {
-    const given = crypto.createHash('sha256').update(String(req.headers['x-cleanup-secret'] || '')).digest('hex');
-    if (!crypto.timingSafeEqual(Buffer.from(given), Buffer.from(CLEANUP_HASH))) return res.status(403).json({ success: false });
-    const items = await cleanupInventory();
-    const summary = items.reduce((acc, i) => { acc[i.cls] = acc[i.cls] || { count: 0, bytes: 0 }; acc[i.cls].count++; acc[i.cls].bytes += i.size; return acc; }, {});
-    if (req.body?.action !== 'delete' && req.body?.action !== 'scrub') return res.json({ success: true, dryRun: true, total: items.length, summary, items, remainingRefs: await remainingRefs(), publicUrl: PUBLIC_URL });
-    if (req.body?.action === 'scrub') { const keys = (req.body.keys||[]).filter(k=>/^luna\//.test(k)); const n = await scrubChatRefs(keys); return res.json({success:true, scrubbedRefs:n, remainingRefs: await remainingRefs()}); }
-    const targets = items.filter(i => i.cls === 'delete');
-    let deleted = [];
-    for (let i = 0; i < targets.length; i += 100) {
-      const batch = targets.slice(i, i + 100);
-      const r = await R2.send(new DeleteObjectsCommand({ Bucket: BUCKET_NAME, Delete: { Objects: batch.map(t => ({ Key: t.key })), Quiet: false } }));
-      deleted.push(...(r.Deleted || []).map(d => d.Key));
-      if (r.Errors?.length) return res.status(500).json({ success: false, deleted, errors: r.Errors, summary, items });
-    }
-    const scrubbed = await scrubChatRefs(deleted);
-    const after = await cleanupInventory();
-    res.json({ success: true, deleted, freedBytes: targets.filter(t => deleted.includes(t.key)).reduce((n, t) => n + t.size, 0), scrubbedRefs: scrubbed, before: { total: items.length, summary }, after: { total: after.length, items: after }, targets });
-  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 module.exports = router;
