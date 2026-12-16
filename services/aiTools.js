@@ -284,7 +284,7 @@ async function execute(userId, name, a = {}, ctx = {}) {
       return { data: { deleted: String(rowId(row)) }, summary: `${LABELS[a.kind]} o'chirildi: ${nameOf(row) || rowId(row)}` };
     }
     case 'search_image': {
-      const images = await searchImages(a.query, a.count || 6);
+      const images = await searchImages(a.query, a.count || 6, null, ctx.onProgress);
       if (!images.length) throw new Error(`"${a.query}" bo'yicha rasm topilmadi. Boshqa so'z bilan urinib ko'ring.`);
       return { data: { found: images.length, titles: images.map(i => i.title), note: 'Rasmlar chatda ko\'rsatildi. Foydalanuvchiga qisqa ayt, URL yozma.' }, summary: `${images.length} ta rasm topildi (${images[0].source})`, images };
     }
@@ -294,7 +294,7 @@ async function execute(userId, name, a = {}, ctx = {}) {
         const img = await generateImage({ provider: ctx.provider, key: ctx.key, prompt: a.prompt });
         return { data: { generated: true, note: 'Rasm chatda ko\'rsatildi. Qisqa tasdiqla, URL yozma.' }, summary: 'Rasm yaratildi (' + img.source + ')', images: [img] };
       }
-      const images = await searchImages(a.prompt, 3);
+      const images = await searchImages(a.prompt, 3, null, ctx.onProgress);
       if (!images.length) throw new Error('Bu provayder rasm yasay olmaydi va qidiruvda ham topilmadi. Gemini kaliti ulasangiz generatsiya ishlaydi.');
       return { data: { generated: false, fallback: 'search', note: 'Provayder rasm yasay olmaydi, o\'rniga ochiq rasmlardan topib qo\'ydim deb ayt.' }, summary: 'Generatsiya yo\'q — qidiruvdan ' + images.length + ' ta rasm qo\'yildi', images };
     }
@@ -305,7 +305,7 @@ async function execute(userId, name, a = {}, ctx = {}) {
 
 // Rasm qidiruv: veb manbalar (Bing/DuckDuckGo/Yandex, kalitsiz) + ochiq litsenziya zaxira.
 const IMG_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
-async function fetchText(url, fetchImpl, headers = {}, ms = 8000) {
+async function fetchText(url, fetchImpl, headers = {}, ms = 3500) {
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
   try {
     const r = await (fetchImpl || fetch)(url, { headers: { 'User-Agent': IMG_UA, 'Accept-Language': 'uz,ru;q=0.9,en;q=0.8', ...headers }, signal: ctrl.signal, redirect: 'follow' });
@@ -314,7 +314,7 @@ async function fetchText(url, fetchImpl, headers = {}, ms = 8000) {
   } catch (e) { return null; } finally { clearTimeout(t); }
 }
 async function fetchJson(url, fetchImpl) {
-  const txt = await fetchText(url, fetchImpl, { 'User-Agent': 'CludeCRM-AI/1.0' }, 15000);
+  const txt = await fetchText(url, fetchImpl, { 'User-Agent': 'CludeCRM-AI/1.0' }, 4000);
   try { return txt ? JSON.parse(txt) : null; } catch (e) { return null; }
 }
 function shapeOpenverse(json, count) {
@@ -333,10 +333,10 @@ function shapeWikimedia(json, count) {
 }
 // --- Veb manbalar ---
 async function ddgImages(q, fetchImpl) {
-  const page = await fetchText('https://duckduckgo.com/?q=' + encodeURIComponent(q) + '&iax=images&ia=images', fetchImpl);
+  const page = await fetchText('https://duckduckgo.com/?q=' + encodeURIComponent(q) + '&iax=images&ia=images', fetchImpl, {}, 2200);
   const m = page && page.match(/vqd=["']?([\d-]+)/);
   if (!m) return [];
-  const txt = await fetchText(`https://duckduckgo.com/i.js?l=wt-wt&o=json&q=${encodeURIComponent(q)}&vqd=${m[1]}&f=,,,&p=1`, fetchImpl, { Referer: 'https://duckduckgo.com/' });
+  const txt = await fetchText(`https://duckduckgo.com/i.js?l=wt-wt&o=json&q=${encodeURIComponent(q)}&vqd=${m[1]}&f=,,,&p=1`, fetchImpl, { Referer: 'https://duckduckgo.com/' }, 2200);
   let j = null; try { j = txt && JSON.parse(txt); } catch (e) {}
   return (j?.results || []).filter(r => r.image).map(r => ({
     url: r.image, thumb: r.thumbnail || r.image, title: String(r.title || 'Rasm').slice(0, 110),
@@ -378,17 +378,31 @@ function stem(w) {
 }
 function queryVariants(query) {
   const q = String(query || '').trim();
-  const words = q.split(/\s+/).map(normWord).filter(w => w && !STOP.has(w)).map(stem);
+  // "Bog'i shamol" / "Bog'i shamoldagi" -> bitta joy nomi bogishamol
+  const joined = q.replace(/bog['’`‘]?i\s+shamol/gi, "Bog'ishamol");
+  const words = joined.split(/\s+/).map(normWord).filter(w => w && !STOP.has(w)).map(stem);
   const variants = [words.join(' ') || q];
   const ru = words.map(w => UZ_RU[w] || (w === 'bobur' ? 'Бабура' : w === 'bogishamol' ? 'Богишамол' : w)).join(' ');
   if (ru && ru.toLowerCase() !== q.toLowerCase()) variants.push(ru);
   const en = words.map(w => UZ_EN[w] || (w === 'bobur' ? 'Babur' : w === 'bogishamol' ? 'Bogishamol' : w)).join(' ');
   if (en && en.toLowerCase() !== q.toLowerCase() && en !== ru) variants.push(en);
+  // Bog'ishamol — joy nomi: Andijon/Bobur bog'i konteksti bilan qidiriladi (shamol chini emas)
+  if (words.includes('bogishamol')) {
+    if (!words.includes('andijon')) variants[0] = 'andijon ' + variants[0];
+    if (!words.includes('bobur')) variants.push("Andijon Bog'ishamol Bobur bog'i choynak haykali");
+  }
   return [...new Set(variants)].slice(0, 3);
 }
 const SYN = { choynak: ['choynak', 'чайник', 'teapot'], bog: ['bog', 'парк', 'park', 'bogishamol', 'богишамол'], bobur: ['bobur', 'бабур', 'babur'], andijon: ['andijon', 'андижан', 'andijan'], toshkent: ['toshkent', 'ташкент', 'tashkent'], haykal: ['haykal', 'памятник', 'monument', 'statue'], masjid: ['masjid', 'мечеть', 'mosque'] };
+const PLACE_WORDS = ['bogishamol', 'andijon', 'bobur', 'toshkent', 'samarqand', 'buxoro', 'xiva', 'fargona', 'namangan'];
+const LOCATION_SYN = ['bogishamol', 'богишамол', 'andijon', 'андижан', 'andijan', 'bobur', 'бабур', 'babur', 'toshkent', 'ташкент', 'tashkent', 'samarqand', 'самарканд', 'samarkand', 'buxoro', 'бухара', 'bukhara', 'xiva', 'хива', 'khiva'];
 function scoreImage(img, query, rank) {
   const hay = (img.title + ' ' + img.url + ' ' + (img.page || '')).toLowerCase().replace(/['’`‘]/g, '');
+  const compact = hay.replace(/[\s_-]+/g, '');
+  const qWords = String(query).replace(/bog['’`‘]?i\s+shamol/gi, "Bog'ishamol").split(/\s+/).map(normWord).map(stem);
+  // Joy so'rovi: joy nomi yo'q rasm pastga (keraksiz rasmlar chiqmaydi)
+  if (qWords.some(w => PLACE_WORDS.includes(w)) && !LOCATION_SYN.some(x => hay.includes(x) || compact.includes(x))) return -100 + Math.max(0, 10 - rank);
+  if (/wind ?chime|shamol ?chini|колокольчик|etsy|amazon|aliexpress|wildberries|uzum|olx|hotel|mehmonxona|отель|booking|гостиница/.test(hay)) return -90;
   let score = Math.max(0, 30 - rank); // manba tartibi
   for (const w of String(query).split(/\s+/).map(normWord).filter(w => w.length > 2)) {
     const syns = SYN[w] || [w];
@@ -396,21 +410,39 @@ function scoreImage(img, query, rank) {
   }
   if (img.width && img.width < 300) score -= 40;
   if (/ytimg\.com/.test(img.url)) score -= 6; // video muqovasi fotodan keyin
-  if (/uzum|olx|aliexpress|wildberries/.test(hay)) score -= 25; // mahsulot rasmlari
   return score;
 }
-async function searchImages(query, count, fetchImpl) {
+const IMG_CACHE = new Map(); // query -> {at, imgs} 1 soat
+async function searchImages(query, count, fetchImpl, onProgress) {
   const n = Math.max(1, Math.min(6, Number(count) || 6));
   const q = String(query || '').trim();
   if (!q) return [];
+  const cacheKey = q.toLowerCase() + '|' + n;
+  const cached = IMG_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.at < 3600e3) {
+    if (onProgress) onProgress({ label: 'Rasm qidiryapman (keshdan)', source: 'Kesh' });
+    return cached.imgs;
+  }
   const variants = queryVariants(q);
+  if (onProgress) onProgress({ label: `Rasm qidiryapman: "${q.slice(0, 60)}"`, source: 'Bing / DuckDuckGo / Yandex rasmlari' });
   const jobs = [];
+  const addJob = (name, promise) => jobs.push(promise.then(r => {
+    if (onProgress) onProgress({ label: `${name} tayyor: ${r.length} ta rasm`, source: name + ' rasmlari' });
+    return r;
+  }).catch(() => []));
   variants.forEach((v, vi) => {
-    jobs.push(ddgImages(v, fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + vi * 4 }))).catch(() => []));
-    if (vi < 2) jobs.push(bingImages(v, fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + vi * 4 }))).catch(() => []));
+    addJob('DuckDuckGo', ddgImages(v, fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + vi * 4 }))));
+    if (vi < 2) addJob('Bing', bingImages(v, fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + vi * 4 }))));
   });
-  jobs.push(yandexImages(variants[1] || variants[0], fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + 2 }))).catch(() => []));
-  const all = (await Promise.all(jobs)).flat();
+  addJob('Yandex', yandexImages(variants[1] || variants[0], fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + 2 }))));
+  // Umumiy budjet ~4.5s: eng sekin manba kutilmaydi, kelgan natijalar bilan davom etiladi
+  const collected = [];
+  let doneJobs = 0;
+  await Promise.race([
+    Promise.all(jobs.map(j => j.then(r => { collected.push(...r); doneJobs++; }))),
+    new Promise(rs => setTimeout(rs, 4500))
+  ]);
+  const all = collected;
   const seen = new Set(); const uniq = [];
   for (const img of all) {
     if (!/^https?:\/\//.test(img.url)) continue;
@@ -419,15 +451,20 @@ async function searchImages(query, count, fetchImpl) {
     seen.add(key); uniq.push(img);
   }
   uniq.sort((a, b) => scoreImage(b, q, b._rank) - scoreImage(a, q, a._rank));
-  let imgs = uniq.slice(0, n).map(({ _rank, width, height, ...rest }) => rest);
-  if (imgs.length >= Math.min(3, n)) return imgs;
+  let imgs = uniq.filter(x => scoreImage(x, q, x._rank) > -50).slice(0, n).map(({ _rank, width, height, ...rest }) => rest);
+  if (imgs.length >= Math.min(3, n)) { IMG_CACHE.set(cacheKey, { at: Date.now(), imgs }); if (IMG_CACHE.size > 100) IMG_CACHE.delete(IMG_CACHE.keys().next().value); return imgs; }
   // Zaxira: ochiq litsenziya
+  if (onProgress) onProgress({ label: 'Ochiq litsenziyali rasmlardan qidiryapman', source: 'Openverse / Wikimedia' });
   const eq = encodeURIComponent(q);
   const ov = await fetchJson(`https://api.openverse.org/v1/images/?q=${eq}&page_size=${n * 2}&filter_dead=false`, fetchImpl);
   imgs = imgs.concat(shapeOpenverse(ov, n - imgs.length));
-  if (imgs.length) return imgs.slice(0, n);
-  const wm = await fetchJson(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${eq}%20filetype:bitmap&gsrnamespace=6&gsrlimit=${n * 2}&prop=imageinfo&iiprop=url&iiurlwidth=900&format=json`, fetchImpl);
-  return shapeWikimedia(wm, n);
+  if (!imgs.length) {
+    const wm = await fetchJson(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${eq}%20filetype:bitmap&gsrnamespace=6&gsrlimit=${n * 2}&prop=imageinfo&iiprop=url&iiurlwidth=900&format=json`, fetchImpl);
+    imgs = shapeWikimedia(wm, n);
+  }
+  imgs = imgs.slice(0, n);
+  if (imgs.length) { IMG_CACHE.set(cacheKey, { at: Date.now(), imgs }); if (IMG_CACHE.size > 100) IMG_CACHE.delete(IMG_CACHE.keys().next().value); }
+  return imgs;
 }
 
 module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };

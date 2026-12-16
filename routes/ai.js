@@ -180,31 +180,50 @@ router.post('/upload', authAdminCustomer, chatLimiter, async (req, res) => {
     res.json({ success: true, url, name: String(req.body?.name || 'fayl').slice(0, 120), mime, size: buffer.length });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
-// Chatdagi rasmlarni R2 ga ko'chirish (generatsiya data: yoki qidiruv URL) — bo'lmasa aslini qoldiramiz
+// R2 ga FAQAT AI generatsiya qilgan rasm (data:) ko'chiriladi.
+// Qidirib topilgan rasmlar hotlink qoladi (manba havolasi bilan) — keraksiz rasmlar
+// Cloudflare xotirasini to'ldirmasin. Foydalanuvchi xohlasa "Saqlash" tugmasi bilan saqlaydi.
 async function persistImages(userId, images) {
   if (!images?.length || !isR2Configured()) return images;
   const out = [];
   for (const im of images) {
+    const url = String(im.url || '');
+    if (!url.startsWith('data:image/')) { out.push({ ...im, stored: im.stored || 'hotlink' }); continue; }
     try {
-      let buffer = null, mime = 'image/jpeg';
-      const url = String(im.url || '');
-      if (url.startsWith('data:image/')) {
-        const m = url.match(/^data:(image\/[a-z]+);base64,(.*)$/s);
-        if (m) { mime = m[1]; buffer = Buffer.from(m[2], 'base64'); }
-      } else if (/^https:\/\//.test(url)) {
-        const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
-        if (r.ok) { mime = (r.headers.get('content-type') || 'image/jpeg').split(';')[0]; if (UPLOAD_TYPES[mime]) buffer = Buffer.from(await r.arrayBuffer()); }
+      const m = url.match(/^data:(image\/[a-z]+);base64,(.*)$/s);
+      if (m) {
+        const buffer = Buffer.from(m[2], 'base64');
+        if (buffer.length <= 8 * 1024 * 1024) {
+          const r2url = await uploadBufferToR2(userId, buffer, m[1], im.title || 'rasm');
+          out.push({ ...im, url: r2url, thumb: r2url, stored: 'cloudflare-r2' });
+          continue;
+        }
       }
-      if (buffer && buffer.length <= 8 * 1024 * 1024) {
-        const r2url = await uploadBufferToR2(userId, buffer, mime, im.title || 'rasm');
-        out.push({ ...im, url: r2url, thumb: r2url, stored: 'cloudflare-r2' });
-        continue;
-      }
-    } catch (e) { /* asl URL qoladi */ }
+    } catch (e) { /* asl data qoladi */ }
     out.push(im);
   }
   return out;
 }
+// Topilgan rasmni foydalanuvchi aniq so'raganda R2 ga saqlash
+router.post('/save-image', authAdminCustomer, chatLimiter, async (req, res) => {
+  try {
+    if (!isR2Configured()) return res.status(503).json({ success: false, message: 'Cloudflare R2 ulanmagan' });
+    let u;
+    try { u = new URL(String(req.body?.url || '')); } catch (e) { return res.status(400).json({ success: false, message: 'Rasm manzili xato' }); }
+    const host = u.hostname.toLowerCase();
+    if (u.protocol !== 'https:' || host === 'localhost' || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.endsWith('.local') || host.endsWith('.internal')) {
+      return res.status(400).json({ success: false, message: 'Bu manzilga ruxsat yo\'q' });
+    }
+    const r = await fetch(u.href, { signal: AbortSignal.timeout(10000), redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 CludeCRM-Luna' } });
+    if (!r.ok) return res.status(400).json({ success: false, message: 'Rasmni olib bo\'lmadi (' + r.status + ')' });
+    const mime = (r.headers.get('content-type') || '').split(';')[0].trim();
+    if (!UPLOAD_TYPES[mime] || !mime.startsWith('image/')) return res.status(400).json({ success: false, message: 'Bu fayl rasm emas' });
+    const buffer = Buffer.from(await r.arrayBuffer());
+    if (!buffer.length || buffer.length > 8 * 1024 * 1024) return res.status(400).json({ success: false, message: 'Rasm juda katta (maks 8 MB)' });
+    const url = await uploadBufferToR2(req.userId, buffer, mime, req.body?.title || 'rasm');
+    res.json({ success: true, url, stored: 'cloudflare-r2' });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
 
 // ── Tasdiqlash imzosi (stateless HMAC) ──
 function hmacSecret() { return process.env.JWT_SECRET || process.env.TOKEN_ENCRYPTION_KEY || 'clude-ai'; }
@@ -230,6 +249,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Bir nechta yozish amali bo'lsa hammasini bitta javobda chaqir — tasdiq bitta kartada so'raladi.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
 - Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
+- Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
@@ -340,8 +360,9 @@ async function callWithRetry({ provider, model, key, messages, tools, send, slee
 const stripEmoji = t => String(t || '').replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/  +/g, ' ');
 // NDJSON stream yordamchisi
 function streamer(res) {
-  res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
-  return ev => { try { res.write(JSON.stringify(ev) + '\n'); } catch (e) {} };
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
+  if (res.flushHeaders) res.flushHeaders();
+  return ev => { try { res.write(JSON.stringify(ev) + '\n'); if (res.flush) res.flush(); } catch (e) {} };
 }
 
 async function runTurn(req, res, messages, existingSend, executed = []) {
@@ -381,7 +402,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         const t0 = Date.now();
         send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'sparkles', label: tool.label, source: tool.source, args: call.args });
         try {
-          const out = await execute(req.userId, call.name, call.args, { provider, key });
+          const out = await execute(req.userId, call.name, call.args, { provider, key, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
           if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
@@ -428,7 +449,9 @@ function sanitizeMessages(list) {
 router.post('/chat', authAdminCustomer, chatLimiter, async (req, res) => {
   const messages = sanitizeMessages(req.body?.messages);
   if (!messages.length) return res.status(400).json({ success: false, message: 'Xabar yo\'q' });
-  await runTurn(req, res, messages);
+  const send = streamer(res);
+  send({ type: 'thinking', label: 'Thinking...' }); // darhol — model/DB kutilmaydi
+  await runTurn(req, res, messages, send);
 });
 
 router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
@@ -437,10 +460,11 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
   try { data = verifyAction(req.userId, req.body?.token); }
   catch (e) { return res.status(400).json({ success: false, message: e.message }); }
   const send = streamer(res);
+  send({ type: 'thinking', label: 'Thinking...' });
   const actions = data.name === '__batch' ? (data.args.actions || []) : [{ name: data.name, args: data.args, toolCallId: req.body?.toolCallId || 'confirm' }];
   const executed = [];
   const { s: st } = await getSettings(req.userId); const aiS = aiOf(st);
-  const ctx = { provider: aiS?.provider, key: aiS?.keyEnc ? decryptToken(aiS.keyEnc) : null };
+  const ctx = { provider: aiS?.provider, key: aiS?.keyEnc ? decryptToken(aiS.keyEnc) : null, onProgress: pr => send({ type: 'tool_progress', ...pr }) };
   for (const act of actions) {
     const tool = toolByName[act.name];
     const t0 = Date.now();

@@ -53,7 +53,8 @@ app.use(compression({
     level: 6,
     threshold: 512,
     filter: (req, res) => {
-        if (req.headers['x-no-compression']) return false;
+        // NDJSON stream (Luna chat) siqilmaydi — aks holda kichik hodisalar buferda qolib, qadamlar kech chiqadi
+        if (req.headers['x-no-compression'] || /^\/api\/ai\/(chat|confirm)/.test(req.path || '')) return false;
         return compression.filter(req, res);
     }
 }));
