@@ -251,6 +251,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
+- CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
 // ── Token dietasi: ixcham sxema + vazifaga mos vosita to'plami ──
@@ -269,12 +270,19 @@ const READ_TOOLS = ['dashboard_summary', ...SEARCH_TOOLS, 'get_profile', 'list_p
 const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'mark_attendance', 'add_notification', 'delete_record'];
 function selectTools(messages) {
   const lastUser = [...messages].reverse().find(m => m.role === 'user');
-  const t = String(lastUser?.content || '').toLowerCase().trim();
+  // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
+  const t = String(lastUser?.content || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
   // Salomlashish / oddiy suhbat — vositasiz javob (thinking/reja chiqmaydi)
   if (/^(salom|assalom|assalomu alaykum|hello|hi|hey|rahmat|tashakkur|yaxshimisiz|qandaysiz|sen kimsan|kimsan|isming nima|nima qila olasan|nimalar qila olasan|yaxshi|ok|tushundim|ha|yo'q)[\s!?.]*$/.test(t)) return [];
   const image = /rasm|surat|image|generatsiya|generate|chizib|chiz /.test(t);
-  const write = /qo'sh|qosh|yoz|belgila|o'chir|ochir|tahrir|yangila|fake|yarat|ochib|kirit|to'la|tola|davom ettir/.test(t);
-  const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha/.test(t);
+  // Yozish niyati: aniq fe'llar + kundalik buyruq shakllari ("dars ber", "guruh och", "qo'y", "tuz", "bajar")
+  const writeVerb = /qo'sh|qosh|yoz|belgila|o'chir|ochir|tahrir|yangila|fake|yarat|kirit|to'la|tola|davom ettir|saqla|joyla|o'zgartir|almashtir|ko'chir/.test(t);
+  // "topib ber / ko'rsatib ber / ro'yxatini ber" — o'qish, yozish emas
+  const tNoReadBer = t.replace(/(topib|ko'rsatib|korsatib|aytib|yuborib|ro'yxatini|royxatini)\s+ber/g, '');
+  const genericWrite = /(^|\s)(ber|bersin|berib|och|ochib|ochsin|qo'y|qoy|tuz|tuzib|bajar|bajarib|qil|qilib|boshl|amalga oshir|tayyorla|keldi deb|kelmadi deb|present|absent)(\s|$|[,.;:!?])/.test(tNoReadBer)
+    || /dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t);
+  const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
+  const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars/.test(t);
   let names;
   if (image && !write && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['plan', 'search_image', 'generate_image'];
   else if (write) {
@@ -286,13 +294,20 @@ function selectTools(messages) {
     if (/guruh|group/.test(t)) specific.push('search_groups', 'search_teachers', 'add_group');
     if (/fan|subject/.test(t)) specific.push('search_subjects', 'add_subject');
     if (/to'lov|tolov|maosh|pul|payment/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'add_payment');
-    if (/davomat/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'mark_attendance');
+    if (/davomat|dars|keldi|kelmadi|sababli/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'mark_attendance');
     if (/bildirish/.test(t)) specific.push('add_notification');
-    if (/tahrir|yangila|o'zgartir/.test(t)) specific.push(...SEARCH_TOOLS, 'edit_record');
+    if (/tahrir|yangila|o'zgartir|almashtir/.test(t)) specific.push(...SEARCH_TOOLS, 'edit_record');
     if (/o'chir|ochir|delete/.test(t)) specific.push(...SEARCH_TOOLS, 'delete_record');
+    // Aniq amallar topilsa o'shalar (triggerlar keng: dars->mark_attendance, guruh->add_group...);
+    // aniq amal topilmasa (umumiy "bajar/qil/qo'y") — shubha bo'lsa yozish to'plami to'liq beriladi,
+    // aks holda model "vosita yo'q" deb yolg'on aytishi mumkin
     names = (specific.length && !/davom ettir/.test(t)) ? ['plan', ...specific] : ['plan', ...SEARCH_TOOLS, ...WRITE_TOOLS];
     if (/qarz/.test(t)) names.push('list_debtors');
-    if (/hisobot|daromad/.test(t)) names.push('reports_summary');
+    if (/hisobot|daromad|zarar|foyda/.test(t)) names.push('reports_summary');
+    if (/davomat|dars/.test(t)) names.push('attendance_by_date');
+    if (/to'lov|tolov/.test(t)) names.push('list_payments');
+    if (/holat|umumiy|dashboard/.test(t)) names.push('dashboard_summary');
+    if (/profil/.test(t)) names.push('get_profile');
     if (image) names.push('search_image', 'generate_image');
   } else if (read) { names = ['plan', ...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); }
   else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
@@ -375,12 +390,29 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     if (!key) { send({ type: 'error', message: 'Saqlangan kalitni ochib bo\'lmadi, qayta kiriting.', executed }); return res.end(); }
     const provider = ai.provider || 'gemini';
     const model = normalizeModel(provider, ai.model);
-    const tools = selectTools(messages);
+    let tools = selectTools(messages);
+    let expanded = false, injectedIdx = -1;
+    const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
     for (let iter = 0; iter < 8; iter++) {
-      if (tools.length) send({ type: 'thinking', label: iter === 0 ? 'Reja tuzayapman...' : 'Davom etyapman...' });
+      // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
+      const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
+      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : 'Reja tuzayapman...' });
       const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages), tools, send });
       if (!r.toolCalls.length) {
+        const rawText = String(r.text || '');
+        // Model "vosita yo'q / faqat o'qiyman / o'zingiz bajaring" desa — bu yolg'on: to'liq yozish
+        // to'plamini berib bir marta qayta urinamiz, foydalanuvchiga bunday javob chiqmaydi
+        const claimsImpossible = /vosita(si|lar)? (yo'q|mavjud emas)|faqat o'qish|o'qish \(|qila olmayman|bajara olmayman|imkoni yo'q|interfeys(i)? orqali|o'zingiz bajar|write amali yo'q|yozish vositasi yo'q/i.test(rawText.replace(/[’‘`ʻʼ]/g, "'"));
+        const missingWrites = WRITE_TOOLS.some(n => !tools.some(x => x.name === n));
+        if (claimsImpossible && missingWrites && !expanded) {
+          expanded = true;
+          tools = TOOLS.map(compactTool);
+          messages.push({ role: 'user', content: "[Ichki ko'rsatma: barcha yozish vositalari (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record) endi mavjud. 'Vosita yo'q' demasdan, vazifani vositalar bilan bajar.]" });
+          injectedIdx = messages.length - 1;
+          continue;
+        }
+        dropInjected();
         const text = stripEmoji(r.text || 'Tayyor.');
         for (let i = 0; i < text.length; i += 40) { send({ type: 'text', delta: text.slice(i, i + 40) }); await sleep(12); }
         messages.push({ role: 'assistant', content: text });
@@ -419,6 +451,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           const tool = toolByName[call.name];
           return { tool: call.name, icon: tool.icon || 'pen-line', label: tool.label, source: tool.source, description: describeAction(call.name, call.args), args: call.args, danger: !!tool.danger, toolCallId: call.id };
         });
+        dropInjected();
         send({
           type: 'confirm_request', actions,
           tool: actions[0].tool, icon: actions[0].icon, label: actions[0].label, source: actions[0].source,
@@ -430,6 +463,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         return res.end();
       }
     }
+    dropInjected();
     send({ type: 'error', message: 'Qadamlar juda ko\'payib ketdi, vazifani bo\'lib so\'rang.', executed, canContinue: true });
     res.end();
   } catch (e) {
