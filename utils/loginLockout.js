@@ -41,11 +41,16 @@ function langOf(req) {
     const l = String((req.body && req.body.lang) || req.headers['accept-language'] || 'uz').toLowerCase();
     return l.startsWith('ru') ? 'ru' : l.startsWith('en') ? 'en' : 'uz';
 }
+// Nomli placeholderlar: {attempts} = urinishlar soni (3), {minutes} = qolgan daqiqa.
+// Frontend countdown faqat {minutes} ni yangilaydi, sonlarni regex bilan almashtirmaydi.
 const MSG = {
-    uz: { left: n => `Email yoki parol noto'g'ri! Yana ${n} ta urinish qoldi.`, blocked: m => `3 ta xato urinish! IP va qurilma ${m} daqiqaga bloklandi. ${m} daqiqadan keyin qayta urining.` },
-    ru: { left: n => `Неверный email или пароль! Осталось попыток: ${n}.`, blocked: m => `3 неверные попытки! IP и устройство заблокированы на ${m} мин. Попробуйте через ${m} мин.` },
-    en: { left: n => `Incorrect email or password! ${n} attempt(s) left.`, blocked: m => `3 failed attempts! IP and device blocked for ${m} minutes. Try again in ${m} minutes.` }
+    uz: { left: "Email yoki parol noto'g'ri! Yana {attempts} ta urinish qoldi.", blocked: "{attempts} ta xato urinish! IP va qurilma {minutes} daqiqaga bloklandi. {minutes} daqiqadan keyin qayta urining." },
+    ru: { left: "Неверный email или пароль! Осталось попыток: {attempts}.", blocked: "{attempts} неверные попытки! IP и устройство заблокированы на {minutes} мин. Попробуйте через {minutes} мин." },
+    en: { left: "Incorrect email or password! {attempts} attempt(s) left.", blocked: "{attempts} failed attempts! IP and device blocked for {minutes} minutes. Try again in {minutes} minutes." }
 };
+function renderMsg(tpl, vars) {
+    return String(tpl).replace(/\{attempts\}/g, vars.attempts).replace(/\{minutes\}/g, vars.minutes);
+}
 // Sof mantiq (test uchun)
 function applyFailure(store, keys, now = Date.now()) {
     const s = { ...(store || {}) };
@@ -104,11 +109,11 @@ async function clearFailures(supabase, req) {
 }
 function failResponse(req, r) {
     const m = MSG[langOf(req)];
-    if (r.blocked) { const min = Math.max(1, Math.ceil(r.retryAfterSeconds / 60)); return { status: 429, body: { success: false, code: 'login_blocked', blocked: true, attemptsLeft: 0, retryAfterSeconds: r.retryAfterSeconds, message: m.blocked(min) } }; }
-    return { status: 401, body: { success: false, code: 'bad_credentials', attemptsLeft: r.remaining, message: m.left(r.remaining) } };
+    if (r.blocked) { const min = Math.max(1, Math.ceil(r.retryAfterSeconds / 60)); return { status: 429, body: { success: false, code: 'login_blocked', blocked: true, attemptsLeft: 0, retryAfterSeconds: r.retryAfterSeconds, attempts: MAX_ATTEMPTS, minutes: min, messageTemplate: m.blocked, message: renderMsg(m.blocked, { attempts: MAX_ATTEMPTS, minutes: min }) } }; }
+    return { status: 401, body: { success: false, code: 'bad_credentials', attemptsLeft: r.remaining, attempts: r.remaining, messageTemplate: m.left, message: renderMsg(m.left, { attempts: r.remaining, minutes: 0 }) } };
 }
 function blockedResponse(req, info) {
     const min = Math.max(1, Math.ceil(info.retryAfterSeconds / 60));
-    return { status: 429, body: { success: false, code: 'login_blocked', blocked: true, attemptsLeft: 0, retryAfterSeconds: info.retryAfterSeconds, message: MSG[langOf(req)].blocked(min) } };
+    return { status: 429, body: { success: false, code: 'login_blocked', blocked: true, attemptsLeft: 0, retryAfterSeconds: info.retryAfterSeconds, attempts: MAX_ATTEMPTS, minutes: min, messageTemplate: MSG[langOf(req)].blocked, message: renderMsg(MSG[langOf(req)].blocked, { attempts: MAX_ATTEMPTS, minutes: min }) } };
 }
-module.exports = { MAX_ATTEMPTS, BLOCK_MS, clientIp, ipCandidates, normIp, keysFor, applyFailure, blockedInfo, prune, checkBlocked, recordFailure, clearFailures, failResponse, blockedResponse };
+module.exports = { MAX_ATTEMPTS, BLOCK_MS, MSG, renderMsg, clientIp, ipCandidates, normIp, keysFor, applyFailure, blockedInfo, prune, checkBlocked, recordFailure, clearFailures, failResponse, blockedResponse };
