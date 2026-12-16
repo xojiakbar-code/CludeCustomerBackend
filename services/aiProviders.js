@@ -27,20 +27,57 @@ const CURATED_MODELS = {
 };
 // Eski saqlangan ishlamaydigan modelni yangisiga almashtirish
 function normalizeModel(provider, model) {
-  const m = String(model || '').trim();
+  let m = String(model || '').trim();
+  if (provider === 'gemini') m = m.replace(/^models\//, '');
   if (!m) return DEFAULT_MODELS[provider] || m;
   if (provider === 'groq' && /llama/i.test(m)) return DEFAULT_MODELS.groq;
   return m;
 }
+// Joylashtirilgan kalitni tozalash: bo'shliq/qator/qo'shtirnoqlar olib tashlanadi
+function cleanKey(key) {
+  return String(key || '').replace(/[\s"'`]+/g, '');
+}
+// Boshqa provayder kaliti adashib kiritilganini aniqlash
+function keyProviderMismatch(provider, key) {
+  const k = cleanKey(key);
+  const looks = /^gsk_/.test(k) ? 'groq' : /^sk-ant-/.test(k) ? 'anthropic' : /^(AIza|AQ\.)/.test(k) ? 'gemini' : /^sk-/.test(k) ? 'openai' : null;
+  if (looks && looks !== provider) {
+    const names = { groq: 'Groq', gemini: 'Google Gemini', openai: 'OpenAI', anthropic: 'Claude' };
+    return `Bu kalit ${names[looks]} kalitiga o'xshaydi, ${names[provider]} kaliti emas. Provayderni to'g'ri tanlang yoki ${names[provider]} kalitini kiriting.`;
+  }
+  return null;
+}
 const IMAGE_MODELS = { gemini: 'gemini-2.5-flash-image', openai: 'gpt-image-1' };
 
 function friendlyError(provider, status, bodyText) {
-  const t = String(bodyText || '').slice(0, 400);
-  if (status === 400 && /api key|API_KEY/i.test(t)) return "API kalit noto'g'ri. Sozlamalarda kalitni tekshiring.";
-  if (status === 401 || status === 403) return "API kalit qabul qilinmadi (401/403). Kalitni tekshirib qayta kiriting.";
+  const raw = String(bodyText || '');
+  // Provayderning asl xabarini ajratib olish (kalitga o'xshash qismlar yashiriladi)
+  let detail = '';
+  try {
+    const j = JSON.parse(raw);
+    detail = String(j?.error?.message || j?.message || '');
+    const reason = j?.error?.details?.map(d => d.reason).filter(Boolean).join(' ') || j?.error?.status || '';
+    if (reason && !detail.includes(reason)) detail = (detail + ' [' + reason + ']').trim();
+  } catch (e) { detail = raw.slice(0, 200); }
+  detail = detail.replace(/(AIza|AQ\.|gsk_|sk-ant-|sk-)[A-Za-z0-9._-]{6,}/g, '$1...').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const t = raw + ' ' + detail;
+  const tail = detail ? ` Google javobi: "${detail}"` : '';
+  if (provider === 'gemini' && /FREE_TIER_VERIFICATION_REQUIRED/i.test(t))
+    return "Gemini loyihangiz bepul tarif uchun tasdiqlanmagan (403). Kalitning o'zi yetarli emas: aistudio.google.com da loyihani ochib QR orqali tasdiqlang yoki AI Studio'da yangi loyiha yaratib o'sha yerdan yangi kalit oling." + tail;
+  if (provider === 'gemini' && /ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(t))
+    return "Google bu kalit turini qabul qilmadi (401). AI Studio'da yangi loyiha yaratib, o'sha loyihadan yangi API kalit oling va qayta kiriting." + tail;
+  if (provider === 'gemini' && /(SERVICE_DISABLED|has not been used in project|is disabled)/i.test(t))
+    return "Loyihada Generative Language API yoqilmagan (403). AI Studio'da yangi kalit yarating (API avtomatik yoqiladi) yoki Google Cloud Console'da Generative Language API'ni yoqing." + tail;
+  if (provider === 'gemini' && /location is not supported|FAILED_PRECONDITION/i.test(t))
+    return "Google server joylashuvini qo'llamaydi deb javob berdi. Birozdan keyin qayta urining; takrorlansa Groq provayderidan foydalaning." + tail;
+  if (/API_KEY_INVALID|API key not valid|api key.*invalid|invalid api key/i.test(t))
+    return provider === 'gemini'
+      ? "Gemini kaliti qabul qilinmadi: kalit noto'g'ri, o'chirilgan yoki eski cheklanmagan standart kalit (bunday kalitlar endi rad etiladi). aistudio.google.com → Get API key → Create API key bilan yangi kalit olib, to'liq nusxalab qayta kiriting." + tail
+      : "API kalit noto'g'ri. Kalitni to'liq nusxalab qayta kiriting." + tail;
+  if (status === 401 || status === 403) return `API kalit qabul qilinmadi (${status}). Kalit to'liq nusxalanganini va provayder to'g'ri tanlanganini tekshiring.` + tail;
   if (status === 429) return provider === 'groq' ? "Groq limiti tugadi (429). Biroz kutib qayta urining yoki modelni almashtiring." : "Limit tugadi (429). Biroz kutib qayta urining yoki boshqa kalit/model tanlang.";
   if (status === 404) return "Model topilmadi (404). Sozlamalarda Model ro'yxatidan boshqa model tanlang (masalan \"Modellarni yangilash\" tugmasini bosing).";
-  return `AI xizmati xato qaytardi (${status}). ${t.slice(0, 160)}`;
+  return `AI xizmati xato qaytardi (${status}).` + tail;
 }
 class ProviderError extends Error {
   constructor(message, status, retryAfterSec) { super(message); this.status = status; this.retryAfterSec = retryAfterSec || null; }
@@ -95,9 +132,9 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl }) {
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
-    tools: [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }],
     generationConfig: { temperature: 0.3, maxOutputTokens: 1200 }
   };
+  if (tools?.length) body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }];
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl);
   if (status !== 200 || !json) throw providerError('gemini', status, text, headers);
@@ -116,10 +153,11 @@ async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl
     else if (m.images?.length) msgs.push({ role: m.role, content: [{ type: 'text', text: m.content || '' }, ...m.images.filter(i => i && i.data).map(i => ({ type: 'image_url', image_url: { url: `data:${i.mime || 'image/jpeg'};base64,${i.data}` } }))] });
     else msgs.push({ role: m.role, content: m.content || '' });
   }
-  const body = { model, messages: msgs, temperature: 0.3, max_tokens: 1200, tools: tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })), tool_choice: 'auto' };
+  const body = { model, messages: msgs, temperature: 0.3, max_tokens: 1200 };
+  if (tools?.length) { body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })); body.tool_choice = 'auto'; }
   // parallel tool calls yoqilgan: reja + bir nechta amal bitta raundda keladi (token tejaladi)
   const { status, json, text, headers } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl);
-  if (status !== 200 || !json) throw providerError(provider, status, text, headers);
+  if (status !== 200 || !json) throw providerError(provider, status, text, null);
   const msg = json.choices?.[0]?.message || {};
   const toolCalls = (msg.tool_calls || []).map((c, i) => { let args = {}; const raw = c.function?.arguments; if (raw && typeof raw === 'object') args = raw; else { try { args = JSON.parse(raw || '{}'); } catch (e) {} } return { id: c.id || ('tc' + Date.now() + '_' + i), name: c.function?.name, args }; }).filter(c => c.name);
   return { text: msg.content || '', toolCalls };
@@ -133,7 +171,8 @@ async function callAnthropic({ model, key, system, messages, tools, fetchImpl })
     else if (m.images?.length) msgs.push({ role: m.role, content: [...m.images.filter(i => i && i.data).map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime || 'image/jpeg', data: i.data } })), { type: 'text', text: m.content || '' }] });
     else msgs.push({ role: m.role, content: m.content || '' });
   }
-  const body = { model, max_tokens: 1500, system, messages: msgs, tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.schema })) };
+  const body = { model, max_tokens: 1500, system, messages: msgs };
+  if (tools?.length) body.tools = tools.map(t => ({ name: t.name, description: t.description, input_schema: t.schema }));
   const { status, json, text, headers } = await postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body, fetchImpl);
   if (status !== 200 || !json) throw providerError('anthropic', status, text, headers);
   const blocks = json.content || [];
@@ -147,7 +186,8 @@ const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, prov
 
 // Rasm generatsiya: Gemini (gemini-2.5-flash-image) / OpenAI (gpt-image-1).
 // Groq va Claude rasm yasay olmaydi — chaqiruvchi qidiruvga tushadi.
-async function generateImage({ provider, key, prompt, fetchImpl }) {
+async function generateImage({ provider, key: rawKey, prompt, fetchImpl }) {
+  const key = cleanKey(rawKey);
   if (provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_MODELS.gemini}:generateContent`;
     const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }, fetchImpl);
@@ -171,10 +211,10 @@ const canGenerateImage = provider => provider === 'gemini' || provider === 'open
 async function callProvider(opts) {
   const fn = CALLERS[opts.provider];
   if (!fn) throw new Error('Noma\'lum provayder: ' + opts.provider);
-  return fn({ ...opts, model: normalizeModel(opts.provider, opts.model) });
+  return fn({ ...opts, key: cleanKey(opts.key), model: normalizeModel(opts.provider, opts.model) });
 }
 async function testProvider({ provider, model, key, fetchImpl }) {
-  const r = await callProvider({ provider, model, key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [{ name: 'noop', description: 'hech narsa', schema: { type: 'object', properties: {} } }], fetchImpl });
+  const r = await callProvider({ provider, model, key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [], fetchImpl });
   return { ok: true, sample: (r.text || '').slice(0, 60) };
 }
 const NON_CHAT = /whisper|tts|guard|embed|image|dall-e|audio|moderation|transcri|orpheus|playai|prompt-guard|compound|aqa|veo|imagen|lyria|robotics|computer-use/i;
@@ -191,21 +231,22 @@ async function getJson(url, headers, fetchImpl) {
     throw new Error('AI xizmatiga ulanib bo\'lmadi: ' + e.message);
   } finally { clearTimeout(timer); }
 }
-async function listModels({ provider, key, fetchImpl }) {
+async function listModels({ provider, key: rawKey, fetchImpl }) {
+  const key = cleanKey(rawKey);
   let ids = [];
   if (provider === 'groq' || provider === 'openai') {
     const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : 'https://api.openai.com/v1/models';
     const { status, json, text } = await getJson(url, { Authorization: 'Bearer ' + key }, fetchImpl);
-    if (status !== 200 || !json) throw providerError(provider, status, text, headers);
+    if (status !== 200 || !json) throw providerError(provider, status, text, null);
     ids = (json.data || []).map(m => m.id).filter(Boolean);
     if (provider === 'openai') ids = ids.filter(id => /^(gpt-|o[134]-|chatgpt-)/.test(id));
   } else if (provider === 'gemini') {
     const { status, json, text } = await getJson('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { 'x-goog-api-key': key }, fetchImpl);
-    if (status !== 200 || !json) throw providerError(provider, status, text, headers);
+    if (status !== 200 || !json) throw providerError(provider, status, text, null);
     ids = (json.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => String(m.name || '').replace(/^models\//, '')).filter(Boolean);
   } else if (provider === 'anthropic') {
     const { status, json, text } = await getJson('https://api.anthropic.com/v1/models?limit=100', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, fetchImpl);
-    if (status !== 200 || !json) throw providerError(provider, status, text, headers);
+    if (status !== 200 || !json) throw providerError(provider, status, text, null);
     ids = (json.data || []).map(m => m.id).filter(Boolean);
   } else throw new Error('Noma\'lum provayder: ' + provider);
   ids = [...new Set(ids.filter(id => !NON_CHAT.test(id)))];
@@ -216,4 +257,4 @@ async function listModels({ provider, key, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };
+module.exports = { ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };

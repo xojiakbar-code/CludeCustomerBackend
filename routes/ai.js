@@ -8,7 +8,7 @@ const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction } = require('../services/aiTools');
-const { callProvider, testProvider, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
+const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { uploadToR2, isR2Configured } = require('../config/r2');
 
@@ -29,63 +29,106 @@ async function saveAi(userId, ai) {
 }
 function aiOf(s) { return (s && s.ai && typeof s.ai === 'object') ? s.ai : null; }
 
-// ── Sozlamalar ──
+// ── Sozlamalar (har provayder kaliti alohida saqlanadi) ──
+const PROVIDERS = ['gemini', 'groq', 'openai', 'anthropic'];
+// Eski format {provider,model,keyEnc} -> {provider,model,keyEnc,keys:{prov:{keyEnc,model}}}
+function providersOf(ai) {
+  const out = {};
+  if (ai?.keys && typeof ai.keys === 'object') {
+    for (const p of PROVIDERS) if (ai.keys[p]?.keyEnc) out[p] = { keyEnc: ai.keys[p].keyEnc, model: normalizeModel(p, ai.keys[p].model) };
+  }
+  if (ai?.keyEnc && PROVIDERS.includes(ai.provider) && !out[ai.provider]) {
+    out[ai.provider] = { keyEnc: ai.keyEnc, model: normalizeModel(ai.provider, ai.model) };
+  }
+  return out;
+}
+function maskedProviders(ai) {
+  const out = {};
+  for (const [p, v] of Object.entries(providersOf(ai))) {
+    const k = decryptToken(v.keyEnc) || '';
+    out[p] = { configured: true, model: v.model, keyMasked: k ? maskToken(k) : '••••••••' };
+  }
+  return out;
+}
+const isMasked = k => !k || k.includes('...') || k.includes('•');
+
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
     const ai = aiOf(s);
-    if (!ai || !ai.keyEnc) return res.json({ success: true, configured: false, defaults: DEFAULT_MODELS, curated: CURATED_MODELS });
-    const key = decryptToken(ai.keyEnc) || '';
-    res.json({ success: true, configured: true, provider: ai.provider, model: normalizeModel(ai.provider, ai.model), keyMasked: key ? maskToken(key) : '••••••••', defaults: DEFAULT_MODELS, curated: CURATED_MODELS });
+    const providers = maskedProviders(ai);
+    if (!ai || !Object.keys(providers).length) return res.json({ success: true, configured: false, providers, defaults: DEFAULT_MODELS, curated: CURATED_MODELS });
+    const active = providers[ai.provider] ? ai.provider : Object.keys(providers)[0];
+    res.json({ success: true, configured: true, provider: active, model: providers[active].model, keyMasked: providers[active].keyMasked, providers, defaults: DEFAULT_MODELS, curated: CURATED_MODELS });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 router.post('/settings', authAdminCustomer, async (req, res) => {
   try {
-    const provider = ['gemini', 'groq', 'openai', 'anthropic'].includes(req.body?.provider) ? req.body.provider : 'gemini';
+    const provider = PROVIDERS.includes(req.body?.provider) ? req.body.provider : 'gemini';
     const model = normalizeModel(provider, req.body?.model);
-    let key = String(req.body?.apiKey || '').trim();
+    let key = cleanKey(req.body?.apiKey);
     const { s } = await getSettings(req.userId);
     const old = aiOf(s);
-    if ((!key || key.includes('...') || key.includes('•')) && old?.keyEnc) key = decryptToken(old.keyEnc) || '';
-    if (!key) return res.status(400).json({ success: false, message: 'API kalit kiriting!' });
+    const keys = providersOf(old);
+    // Maskalangan/bo'sh kalit: faqat SHU provayderning eski kaliti olinadi (Groq kaliti Gemini'ga ketmaydi)
+    if (isMasked(key)) key = keys[provider]?.keyEnc ? (decryptToken(keys[provider].keyEnc) || '') : '';
+    if (!key) return res.status(400).json({ success: false, message: 'API kalit kiriting! Bu provayder uchun saqlangan kalit yo\'q.' });
+    const mismatch = keyProviderMismatch(provider, key);
+    if (mismatch) return res.status(400).json({ success: false, message: mismatch });
     await testProvider({ provider, model, key }); // xato bo'lsa saqlanmaydi
-    await saveAi(req.userId, { provider, model, keyEnc: encryptToken(key), updatedAt: new Date().toISOString() });
-    res.json({ success: true, message: 'AI ulandi', provider, model, keyMasked: maskToken(key) });
+    keys[provider] = { keyEnc: encryptToken(key), model };
+    await saveAi(req.userId, { provider, model, keyEnc: keys[provider].keyEnc, keys, updatedAt: new Date().toISOString() });
+    res.json({ success: true, message: 'AI ulandi', provider, model, keyMasked: maskToken(key), providers: maskedProviders({ keys }) });
   } catch (e) { res.status(400).json({ success: false, message: e.message }); }
 });
 
 // Jonli modellar ro'yxati (kalit bilan provayderdan)
 router.post('/models', authAdminCustomer, chatLimiter, async (req, res) => {
   try {
-    const provider = ['gemini', 'groq', 'openai', 'anthropic'].includes(req.body?.provider) ? req.body.provider : null;
+    const provider = PROVIDERS.includes(req.body?.provider) ? req.body.provider : null;
     if (!provider) return res.status(400).json({ success: false, message: 'Provayder tanlang' });
-    let key = String(req.body?.apiKey || '').trim();
-    if (!key || key.includes('...') || key.includes('•')) {
+    let key = cleanKey(req.body?.apiKey);
+    if (isMasked(key)) {
       const { s } = await getSettings(req.userId);
-      const old = aiOf(s);
-      key = (old?.keyEnc && old.provider === provider) ? (decryptToken(old.keyEnc) || '') : '';
+      const saved = providersOf(aiOf(s))[provider];
+      key = saved?.keyEnc ? (decryptToken(saved.keyEnc) || '') : '';
     }
     if (!key) return res.status(400).json({ success: false, message: 'Avval API kalitni kiriting, keyin modellarni yangilang.' });
+    const mismatch = keyProviderMismatch(provider, key);
+    if (mismatch) return res.status(400).json({ success: false, message: mismatch });
     const models = await listModels({ provider, key });
     res.json({ success: true, provider, models, curated: CURATED_MODELS[provider] || [] });
   } catch (e) { res.status(400).json({ success: false, message: e.message }); }
 });
 
 router.delete('/settings', authAdminCustomer, async (req, res) => {
-  try { await saveAi(req.userId, null); res.json({ success: true, message: 'AI uzildi' }); }
-  catch (e) { res.status(500).json({ success: false, message: e.message }); }
+  try {
+    const provider = PROVIDERS.includes(req.body?.provider) ? req.body.provider : null;
+    if (!provider) { await saveAi(req.userId, null); return res.json({ success: true, message: 'AI uzildi' }); }
+    const { s } = await getSettings(req.userId);
+    const ai = aiOf(s);
+    const keys = providersOf(ai);
+    delete keys[provider];
+    const rest = Object.keys(keys);
+    if (!rest.length) { await saveAi(req.userId, null); return res.json({ success: true, message: 'AI uzildi' }); }
+    const active = rest.includes(ai?.provider) ? ai.provider : rest[0];
+    await saveAi(req.userId, { provider: active, model: keys[active].model, keyEnc: keys[active].keyEnc, keys, updatedAt: new Date().toISOString() });
+    res.json({ success: true, message: 'Bu provayder uzildi', provider: active });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-// Saqlangan kalitni ko'rsatish (ko'z tugmasi) — faqat egasiga, autentifikatsiya bilan
+// Saqlangan kalitni ko'rsatish (ko'z tugmasi) — faqat egasiga, autentifikatsiya bilan, provayder bo'yicha
 router.post('/settings/reveal', authAdminCustomer, chatLimiter, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
     const ai = aiOf(s);
-    if (!ai?.keyEnc) return res.status(404).json({ success: false, message: 'Kalit saqlanmagan' });
-    const key = decryptToken(ai.keyEnc);
+    const provider = PROVIDERS.includes(req.body?.provider) ? req.body.provider : ai?.provider;
+    const saved = providersOf(ai)[provider];
+    if (!saved?.keyEnc) return res.status(404).json({ success: false, message: 'Bu provayder uchun kalit saqlanmagan' });
+    const key = decryptToken(saved.keyEnc);
     if (!key) return res.status(500).json({ success: false, message: 'Kalitni ochib bo\'lmadi' });
-    res.json({ success: true, provider: ai.provider, model: normalizeModel(ai.provider, ai.model), apiKey: key, keyMasked: maskToken(key) });
+    res.json({ success: true, provider, model: saved.model, apiKey: key, keyMasked: maskToken(key) });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
