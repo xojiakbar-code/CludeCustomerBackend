@@ -247,7 +247,7 @@ function verifyAction(userId, token) {
 
 const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o'quvchi, o'qituvchi, xodim, guruh, fan, to'lov, davomat, hisobot). Isming so'ralsa "Men Luna" deb javob ber.
 - Salomlashish va oddiy savollarga vositasiz, rejasiz, to'g'ridan-to'g'ri qisqa javob ber.
-- Vazifa (qidirish, hisoblash, yozish) bo'lsa "plan"ni birinchi vosita(lar) bilan BIR javobda chaqir (alohida raund qilma), reja 2-5 qadam.
+- "plan" faqat murakkab/ko'p bosqichli yoki yozish vazifasida: birinchi vosita(lar) bilan BIR javobda chaqir, 2-5 qadam, qadamlar FAQAT o'zbekcha (vosita nomini yozma). Oddiy grafik/qidiruv/rasm/o'qishda plan chaqirma.
 - Bir nechta yozish amali bo'lsa hammasini bitta javobda chaqir — tasdiq bitta kartada so'raladi.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
 - URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
@@ -258,7 +258,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
 - Foydalanuvchi uzun kod qo'ysa u fayl bo'lib keladi ([Qo'yilgan fayl: App.jsx ...] + kod bloki): fayl mazmunini o'qib, savolga o'sha kod bo'yicha javob ber, xato bo'lsa tuzatilgan variantini to'liq yoz. Kod uchun web_search kerak emas.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
-- Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM hisoboti (oylik daromad, to'lov usullari ulushi, guruhlar to'lishi, davomat foizi, qarzdorlik) bo'lsa avval o'qish vositasidan HAQIQIY raqamlarni ol, keyin o'shalarni grafik qil — CRM raqamini hech qachon to'qima. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
+- Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM grafigi (to'lov usullari ulushi, oylik daromad/zarar, guruhlar to'lishi, davomat foizi) bo'lsa chart_data chaqir va qaytgan type/title/labels/series/unitni make_chartga AYNAN ber — ro'yxatni o'zing hisoblama, CRM raqamini to'qima. Boshqa CRM hisoboti bo'lsa o'qish vositasidan haqiqiy raqam ol. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
 - FAKTIK/JORIY savol (kompaniya/mahsulot egasi, kim yaratgan, narx, limit/bepul tarif, statistika, yangilik, sana, versiya, umumiy bilim) bo'lsa AVVAL web_search chaqir, xotirangdan javob berma — xotira xato bo'lishi mumkin (masalan Muse — Meta, Claude — Anthropic, ikkalasi ham OpenAI emas). Javobni qidiruv natijalaridan yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Snippet yetmasa fetch_page bilan eng mos sahifani och (narx/limit jadvali uchun rasmiy docs). BITTA web_search yetarli: bir marta qidirib, o'sha natijalardan javob yoz — o'xshash so'rov bilan qayta-qayta qidirma (limit tez tugaydi). Qidiruv natija bermasa "topilmadi" deb ayt, to'qima. CRM savoli, salomlashish, kod yozish va ijodiy topshiriqda web_search kerak emas.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
@@ -292,7 +292,7 @@ function wantsCode(messages) {
   return /kod|code|css|jsx|tsx|react|html|javascript|typescript|python|dastur|skript|script|fayl|src\/|app\.(jsx|js|css)|komponent|component|funksiya|function/.test(t);
 }
 function maxTokensFor(provider, messages) {
-  if (!wantsCode(messages)) return provider === 'anthropic' ? 1500 : 1200;
+  if (!wantsCode(messages)) return provider === 'groq' ? 800 : provider === 'anthropic' ? 1500 : 1200;
   // Groq bepul TPM (8000) hisobga olinadi: 4000 chiqish + ixcham prompt sig'adi
   return provider === 'gemini' ? 6000 : 4000;
 }
@@ -314,12 +314,17 @@ function selectTools(messages) {
   const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars/.test(t);
   let names;
   if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
-    // Grafik: CRM mavzusi bo'lsa o'qish vositalari ham (haqiqiy raqam), umumiy statistika bo'lsa faqat make_chart
+    // Oddiy grafikda plan yo'q. Tayyor agregat bor mavzuda faqat chart_data+make_chart:
+    // bitta data raund, model ro'yxatni hisoblamaydi (Groq limiti tejash).
+    const aggregateChart = /to'lov usullari|tolov usullari|usul.*ulush|payment method|oylik (daromad|zarar|foyda|moliya)|daromad.*zarar|zarar.*daromad|guruhlar to'lishi|guruh.*to'lish|guruh.*o'quvchi soni|davomat foiz|davomat.*%|davomat dinamika/.test(t);
     const crmTopic = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t);
-    names = crmTopic ? ['plan', ...READ_TOOLS, 'make_chart'] : ['plan', 'web_search', 'fetch_page', 'make_chart'];
+    names = aggregateChart ? ['chart_data', 'make_chart']
+      : crmTopic ? [...READ_TOOLS, 'make_chart']
+      : ['web_search', 'fetch_page', 'make_chart'];
     if (image) names.push('search_image', 'generate_image');
   }
-  else if (image && !write && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['plan', 'search_image', 'generate_image'];
+  // "rasm generatsiya qil"dagi "qil" yozish emas: aniq yozish fe'li/CRM amali bo'lmasa rasm shoxi
+  else if (image && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t) && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['search_image', 'generate_image'];
   else if (write) {
     // Aniq aytilgan amallar bo'lsa faqat o'sha vositalar (token tejash)
     const specific = [];
@@ -346,16 +351,16 @@ function selectTools(messages) {
     if (image) names.push('search_image', 'generate_image');
     if (chart) names.push('make_chart');
   } else if (!/qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t) && !wantsCode(messages) && /qaysi|kimga|kim yarat|kim asos|tegishli|egasi|kompaniya|narx|limit|bepul|statistika|yangilik|hozirgi|qachon|qayerda|qancha|necha|nechta|aholi|dunyo|versiya|chiqdi|modeli|mahsulot|cloudflare|google|meta|openai|anthropic|gemini|chatgpt|claude|muse|llama|qwen|groq|nima o'zi|nima bu|qanday ishlaydi|farqi/.test(t)) {
-    // Faktik/joriy savol — internetdan qidirib, manba bilan javob (Google AI kabi)
-    names = ['plan', 'web_search', 'fetch_page'];
+    // Faktik/joriy savol — internetdan qidirib, manba bilan javob (Google AI kabi), plansiz
+    names = ['web_search', 'fetch_page'];
     if (chart) names.push('make_chart');
     if (image) names.push('search_image', 'generate_image');
-  } else if (read) { names = ['plan', ...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); if (chart) names.push('make_chart'); }
+  } else if (read) { names = [...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); if (chart) names.push('make_chart'); }
   else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
   const set = new Set(names);
   return TOOLS.filter(x => set.has(x.name)).map(compactTool);
 }
-// Tarixni qisqartirish: oldingi suhbatdan faqat oxirgi 4 matn, joriy vazifa to'liq (vosita natijalari kesilgan)
+// Tarixni qisqartirish: oldingi suhbatdan faqat oxirgi 2 almashuv (4 matn), joriy vazifa to'liq
 function truncVal(c, cap) {
   const str = typeof c === 'string' ? c : JSON.stringify(c);
   if (str.length <= cap) return c;
@@ -371,14 +376,16 @@ function trimMessages(messages, provider) {
   let lastUser = -1;
   messages.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
   if (lastUser === -1) lastUser = 0;
+  const groq = provider === 'groq';
   const prior = messages.slice(0, lastUser)
     .filter(m => (m.role === 'user' || m.role === 'assistant') && !m.toolCalls?.length)
-    .slice(-4)
-    .map(m => ({ role: m.role, content: String(m.content || '').slice(0, 400) }));
-  const userCap = provider === 'groq' ? 16000 : 60000; // Groq bepul TPM 8000 — katta kod o'rtadan qisqaradi
+    .slice(-4) // oxirgi 2 almashuv: user+assistant, user+assistant
+    .map(m => ({ role: m.role, content: String(m.content || '').slice(0, groq ? 300 : 400) }));
+  const userCap = groq ? 16000 : 60000; // Groq bepul TPM 8000 — katta kod o'rtadan qisqaradi
   const current = messages.slice(lastUser).map(m => {
-    if (m.role === 'tool') return { ...m, content: truncVal(m.content, m.name === 'web_search' ? 1900 : m.name === 'fetch_page' ? 3100 : 1000) };
-    if (m.role === 'assistant') return { ...m, content: String(m.content || '').slice(0, 600) };
+    // Groq: har vosita natijasi maks 700 belgi (agregatlar shunga sig'adigan qilib yasalgan)
+    if (m.role === 'tool') return { ...m, content: truncVal(m.content, groq ? 700 : m.name === 'web_search' ? 1900 : m.name === 'fetch_page' ? 3100 : 1000) };
+    if (m.role === 'assistant') return { ...m, content: String(m.content || '').slice(0, groq ? 400 : 600) };
     if (m.role === 'user') return { ...m, content: capMiddle(m.content, userCap) };
     return m;
   });
@@ -531,6 +538,10 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       messages.push({ role: 'assistant', content: r.text || '', toolCalls: r.toolCalls });
       if (r.text) send({ type: 'text', delta: cleanAnswer(r.text) });
       const writes = [];
+      // CRM grafik: make_chart faqat chart_data natijasi kelgandan KEYINGI raundda —
+      // model raqam to'qib yoki parallel chaqirib yubormasin
+      const chartDataThisRound = r.toolCalls.some(c => c.name === 'chart_data');
+      let chartDataDone = messages.some(m => m.role === 'tool' && m.name === 'chart_data' && !m.content?.error);
       for (const call of r.toolCalls) {
         const tool = toolByName[call.name];
         if (!tool) { messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: 'Noma\'lum vosita' } }); continue; }
@@ -541,6 +552,10 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           continue;
         }
         if (tool.write) { writes.push(call); continue; }
+        if (call.name === 'make_chart' && tools.some(x => x.name === 'chart_data') && (chartDataThisRound || !chartDataDone)) {
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "Avval chart_data natijasini ol, keyin o'sha labels/series bilan make_chart chaqir. Raqam to'qima." } });
+          continue;
+        }
         // Takroriy qidiruv: qadam ham chiqarmaymiz, modelga "javob yoz" deymiz (limit tejash)
         if (call.name === 'web_search' && searchGate(turnState, call.args.query)) {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { alreadySearched: true, note: SEARCH_BLOCK_NOTE } });
@@ -555,6 +570,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           if (out.sources?.length) send({ type: 'sources', sources: out.sources });
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
+          if (call.name === 'chart_data') chartDataDone = true;
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });
         } catch (e) {
           send({ type: 'tool_end', tool: call.name, ok: false, summary: e.message, durationMs: Date.now() - t0 });
@@ -646,4 +662,5 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 });
 
 module.exports = router;
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, UPLOAD_TYPES };
+const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES };

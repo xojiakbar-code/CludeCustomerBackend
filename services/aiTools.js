@@ -77,6 +77,88 @@ function periodRange(period, from, to) {
   return [null, null];
 }
 
+// ── Tayyor grafik agregatlari: model ro'yxatni o'zi hisoblamaydi (1 data raund) ──
+const METHOD_LABELS = { cash: 'Naqd pul', click: 'Click', paynet: 'Paynet', payme: 'Payme', uzum: 'Uzum', uzcard: 'Uzcard', humo: 'Humo', visa: 'Visa', mastercard: 'Mastercard', applepay: 'Apple Pay', googlepay: 'Google Pay', other: 'Boshqa', card: 'Karta', bank: "Bank o'tkazmasi" };
+const methodKey = p => String(pick(p, 'paymentmethod', 'paymentMethod') || 'other').toLowerCase().replace(/[\s_-]/g, '');
+const chartReady = (type, title, labels, series, unit, extra = {}) => ({
+  type, title, labels, series, unit, ...extra,
+  note: "make_chartga shu type/title/labels/series/unitni aynan ber."
+});
+function aggregatePaymentMethods(pays, a = {}) {
+  const [f, t] = periodRange(a.period || 'all', a.from, a.to);
+  const totals = new Map();
+  for (const p of pays || []) {
+    if (p.status !== 'paid' || !inPeriod(p, f, t)) continue;
+    const type = pick(p, 'paymenttype', 'paymentType') || 'student_fee';
+    if (type !== 'student_fee' && type !== 'other_income') continue;
+    const key = methodKey(p);
+    totals.set(key, (totals.get(key) || 0) + money(p.amount));
+  }
+  const rows = [...totals.entries()].filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]);
+  const total = rows.reduce((s, [, v]) => s + v, 0);
+  return chartReady('donut', "To'lov usullari ulushi",
+    rows.map(([k]) => METHOD_LABELS[k] || k),
+    [{ name: 'Daromad', data: rows.map(([, v]) => v) }], "so'm", { total });
+}
+const MONTH_UZ = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'Iyn', 'Iyl', 'Avg', 'Sen', 'Okt', 'Noy', 'Dek'];
+function monthKeys(months, today = todayTashkent()) {
+  const n = Math.max(2, Math.min(12, Math.round(Number(months) || 6)));
+  const [y, m] = String(today).slice(0, 7).split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(y, m - 1 - (n - 1 - i), 1));
+    const key = d.toISOString().slice(0, 7);
+    return { key, label: `${MONTH_UZ[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}` };
+  });
+}
+function aggregateMonthlyFinance(pays, a = {}) {
+  const months = monthKeys(a.months, a.today);
+  const byMonth = new Map(months.map(x => [x.key, { daromad: 0, zarar: 0 }]));
+  for (const p of pays || []) {
+    if (p.status !== 'paid') continue;
+    const bucket = byMonth.get(String(payDate(p) || '').slice(0, 7));
+    if (!bucket) continue;
+    const type = pick(p, 'paymenttype', 'paymentType') || 'student_fee';
+    if (type === 'student_fee' || type === 'other_income') bucket.daromad += money(p.amount);
+    else if (type === 'teacher_salary' || type === 'staff_salary') bucket.zarar += money(p.amount);
+  }
+  return chartReady('bar', 'Oylik daromad va zarar', months.map(x => x.label), [
+    { name: 'Daromad', data: months.map(x => byMonth.get(x.key).daromad) },
+    { name: 'Zarar', data: months.map(x => byMonth.get(x.key).zarar) }
+  ], "so'm");
+}
+function aggregateGroupFill(groups) {
+  const rows = (groups || []).map(g => ({
+    label: String(g.name || 'Guruh').slice(0, 20),
+    value: Array.isArray(g.students) ? g.students.length : money(pick(g, 'studentcount', 'studentCount', 'studentscount'))
+  })).sort((x, y) => y.value - x.value);
+  const top = rows.slice(0, 8);
+  if (rows.length > 8) top.push({ label: 'Boshqalar', value: rows.slice(8).reduce((s, r) => s + r.value, 0) });
+  return chartReady('bar', "Guruhlar to'lishi", top.map(r => r.label),
+    [{ name: "O'quvchilar", data: top.map(r => r.value) }], 'ta',
+    { total: rows.reduce((s, r) => s + r.value, 0) });
+}
+function aggregateAttendanceRate(rows, a = {}) {
+  const months = monthKeys(a.months, a.today);
+  const byMonth = new Map(months.map(x => [x.key, { present: 0, total: 0 }]));
+  for (const r of rows || []) {
+    const bucket = byMonth.get(String(r.date || '').slice(0, 7));
+    if (!bucket) continue;
+    bucket.total++;
+    if (attStatusOf(r) === 'present') bucket.present++;
+  }
+  return chartReady('line', 'Davomat foizi', months.map(x => x.label), [{
+    name: 'Davomat',
+    data: months.map(x => { const b = byMonth.get(x.key); return b.total ? Math.round(b.present / b.total * 1000) / 10 : 0; })
+  }], '%');
+}
+function aggregateChartData(kind, datasets = {}, a = {}) {
+  if (kind === 'payment_methods') return aggregatePaymentMethods(datasets.payments, a);
+  if (kind === 'monthly_finance') return aggregateMonthlyFinance(datasets.payments, a);
+  if (kind === 'group_fill') return aggregateGroupFill(datasets.groups);
+  if (kind === 'attendance_rate') return aggregateAttendanceRate(datasets.attendances, a);
+  throw new Error('Noma\'lum grafik turi: ' + kind);
+}
+
 const S = (props, required = []) => ({ type: 'object', properties: props, required });
 const str = d => ({ type: 'string', description: d });
 const num = d => ({ type: 'number', description: d });
@@ -96,6 +178,7 @@ const TOOLS = [
   { name: 'attendance_by_date', icon: 'calendar-check', label: 'Davomatni tekshiryapman', source: 'Davomat', description: 'Sana bo\'yicha davomat (default bugun).', schema: S({ date: str('YYYY-MM-DD') }) },
   { name: 'list_notifications', icon: 'bell', label: 'Bildirishnomalarni tekshiryapman', source: 'Bildirishnomalar', description: 'Oxirgi bildirishnomalar.', schema: S({ limit: num('Soni') }) },
   { name: 'group_fill', icon: 'users', label: 'Guruhlar to\'lishini tekshiryapman', source: 'Guruhlar', description: 'Har guruhda nechta o\'quvchi.', schema: S({}) },
+  { name: 'chart_data', icon: 'chart-column', label: 'Grafik ma\'lumotini hisoblayapman', source: 'Hisobotlar', description: "Tayyor grafik agregati: to'lov usuli, oylik moliya, guruh, davomat. Natijani make_chartga aynan ber.", schema: S({ kind: { type: 'string', enum: ['payment_methods', 'monthly_finance', 'group_fill', 'attendance_rate'] }, period: { type: 'string', enum: ['today', 'week', 'month', 'all', 'custom'] }, months: num('Oylar soni (default 6)'), from: str('YYYY-MM-DD'), to: str('YYYY-MM-DD') }) },
   // WRITE — tasdiqlash kerak
   { name: 'add_student', icon: 'user-plus', write: true, label: 'Yangi o\'quvchi qo\'shayapman', source: 'O\'quvchilar', description: 'Yangi o\'quvchi. teacherIdOrName va monthlyPayment majburiy.', schema: S({ fullName: str('F.I.SH'), teacherIdOrName: str('O\'qituvchi id/ismi'), monthlyPayment: num('Oylik to\'lov so\'m'), phone: str('Telefon'), email: str('Email'), password: str('Parol (bo\'sh bo\'lsa avtomatik)') }, ['fullName']) },
   { name: 'add_teacher', icon: 'user-plus', write: true, label: 'Yangi o\'qituvchi qo\'shayapman', source: 'O\'qituvchilar', description: 'Yangi o\'qituvchi.', schema: S({ fullName: str('F.I.SH'), subject: str('Fan'), salary: num('Oylik maosh'), phone: str('Telefon'), email: str('Email') }, ['fullName']) },
@@ -109,7 +192,7 @@ const TOOLS = [
   { name: 'delete_record', icon: 'trash-2', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
   { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }) },
   { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (bepul Pollinations, kalit kerak emas; Gemini/OpenAI kaliti bo'lsa o'sha ishlatiladi). Promptni batafsil inglizcha yoz.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
-  { name: 'make_chart', icon: 'chart-pie', label: 'Grafik chizayapman', source: 'Grafik', description: "Chatda grafik chizish: line=chiziqli (trend), bar=ustunli (taqqoslash), pie/donut=doiraviy (ulush %). labels: nomlar/yillar, series: [{name,data:[sonlar]}], bitta qator bo'lsa data:[sonlar]. CRM raqamlarini avval o'qish vositasidan ol, to'qima.", schema: S({ type: { type: 'string', enum: ['line', 'bar', 'pie', 'donut'] }, title: str('Grafik sarlavhasi'), labels: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'number' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } }, unit: str("Birlik: so'm, %, mlrd, ta") }) },
+  { name: 'make_chart', icon: 'chart-pie', label: 'Grafik chizayapman', source: 'Grafik', description: "Chatda grafik chizish: line=chiziqli, bar=ustunli, pie/donut=doiraviy (ulush %). labels+series:[{name,data}]. CRM grafigida chart_data natijasini aynan ishlat, to'qima.", schema: S({ type: { type: 'string', enum: ['line', 'bar', 'pie', 'donut'] }, title: str('Grafik sarlavhasi'), labels: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'number' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } }, unit: str("Birlik: so'm, %, mlrd, ta") }) },
   { name: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Internet (DuckDuckGo / Bing / Wikipedia)', description: "Internetdan real vaqt qidiruv: fakt, kompaniya/mahsulot egasi, narx, limit, statistika, yangilik — javobdan OLDIN chaqir. Natijalar [1][2] raqamli manbalar bilan keladi, javobda shu raqamlar bilan iqtibos qil.", schema: S({ query: str('Qidiruv so\'rovi (aniq, kerak bo\'lsa inglizcha kalit so\'zlar bilan)'), count: num('Natijalar soni (maks 6)') }) },
   { name: 'fetch_page', icon: 'file-text', label: 'Sahifani ochib o\'qiyapman', source: 'Internet sahifasi', description: "web_search natijasidagi sahifani ochib matnini olish (snippet yetarli bo'lmasa, masalan narx/limit jadvali).", schema: S({ url: str('Sahifa URL (qidiruv natijasidan)') }) },
 ];
@@ -118,6 +201,40 @@ const TABLES = { student: 'students', teacher: 'teachers', staff: 'staff', group
 const LABELS = { student: "O'quvchi", teacher: "O'qituvchi", staff: 'Xodim', group: 'Guruh', subject: 'Fan', payment: "To'lov" };
 
 // Model argumentlarini tolerant normallashtirish: noto'g'ri shakl butun turnni 400 qilmasin
+// Reja qadamlari har doim o'zbekcha chiqadi: model inglizcha/tool nomi bilan yozsa o'giramiz
+function uzPlanStep(raw) {
+  let x = String(raw || '').trim();
+  const exact = [
+    [/list[_ ]payments?.*current month/i, "Joriy oy to'lovlarini olish"],
+    [/calculate.*share.*payment method/i, "Har bir to'lov usuli ulushini hisoblash"],
+    [/make[_ ]chart.*pie.*payment/i, "Ulushlarni doiraviy grafikda ko'rsatish"],
+    [/make[_ ]chart/i, "Grafik chizish"],
+    [/search[_ ]students?/i, "O'quvchilarni qidirish"],
+    [/search[_ ]teachers?/i, "O'qituvchilarni qidirish"],
+    [/search[_ ]staff/i, "Xodimlarni qidirish"],
+    [/search[_ ]groups?/i, "Guruhlarni qidirish"],
+    [/web[_ ]search/i, "Internetdan qidirish"],
+    [/generate[_ ]image/i, "Rasm generatsiya qilish"],
+    [/search[_ ]image/i, "Rasm qidirish"]
+  ];
+  for (const [re, uz] of exact) if (re.test(x)) return uz;
+  x = x.replace(/\b[a-z]+(?:_[a-z]+)+\b/g, name => toolByName[name]?.label || name.replace(/_/g, ' '));
+  const words = [
+    [/\bcurrent month\b/gi, 'joriy oy'], [/\blast month\b/gi, "o'tgan oy"],
+    [/\bpayment methods?\b/gi, "to'lov usullari"], [/\bpayments?\b/gi, "to'lovlar"],
+    [/\bstudents?\b/gi, "o'quvchilar"], [/\bteachers?\b/gi, "o'qituvchilar"],
+    [/\bstaff\b/gi, 'xodimlar'], [/\bgroups?\b/gi, 'guruhlar'], [/\bsubjects?\b/gi, 'fanlar'],
+    [/\battendance\b/gi, 'davomat'], [/\bincome\b/gi, 'daromad'], [/\bexpenses?\b/gi, 'zarar'],
+    [/\bmonthly\b/gi, 'oylik'], [/\bshare\b/gi, 'ulush'], [/\bchart\b/gi, 'grafik'],
+    [/\bcalculate\b/gi, 'hisoblash'], [/\bsearch\b/gi, 'qidirish'], [/\bfind\b/gi, 'topish'],
+    [/\badd\b/gi, "qo'shish"], [/\bcreate\b/gi, 'yaratish'], [/\bcheck\b/gi, 'tekshirish'],
+    [/\bshow\b/gi, "ko'rsatish"], [/\blist\b/gi, "ro'yxati"], [/\breport\b/gi, 'hisobot'],
+    [/\bfor\b/gi, 'uchun'], [/\beach\b/gi, 'har bir'], [/\bof\b/gi, ''], [/\bthe\b/gi, '']
+  ];
+  for (const [re, uz] of words) x = x.replace(re, uz);
+  x = x.replace(/\s+/g, ' ').replace(/\s+([,.;:!?])/g, '$1').trim();
+  return x ? x[0].toUpperCase() + x.slice(1) : x;
+}
 function normalizePlanSteps(a = {}) {
   const raw = a.steps ?? a.plan ?? a.items ?? a.tasks ?? a.text ?? a.step ?? [];
   let arr = [];
@@ -127,7 +244,7 @@ function normalizePlanSteps(a = {}) {
   return arr.map(x => {
     if (x && typeof x === 'object') return String(x.title || x.step || x.text || x.name || x.description || '').trim();
     return String(x || '').replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
-  }).filter(Boolean).slice(0, 8);
+  }).map(uzPlanStep).filter(Boolean).slice(0, 8);
 }
 // Grafik ma'lumotini tolerant normallashtirish: model shakli har xil bo'lishi mumkin
 function normalizeChart(a = {}) {
@@ -180,6 +297,13 @@ function normalizeToolArgs(name, args) {
   if (name === 'add_payment' && !a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income';
   if (name === 'add_staff') { if (!a.position) a.position = 'Xodim'; if (a.salary === undefined) a.salary = 0; }
   if (name === 'add_notification') { if (!a.title) a.title = 'Bildirishnoma'; if (!a.message) a.message = a.title; }
+  if (name === 'chart_data') {
+    alias('kind', 'metric', 'aggregate', 'chartKind');
+    const kinds = { payment_method: 'payment_methods', paymentmethods: 'payment_methods', methods: 'payment_methods', monthly: 'monthly_finance', finance: 'monthly_finance', income_expense: 'monthly_finance', groups: 'group_fill', attendance: 'attendance_rate' };
+    a.kind = kinds[String(a.kind || '').toLowerCase()] || a.kind || 'payment_methods';
+    if (!a.period) a.period = 'all';
+    if (!a.months) a.months = 6;
+  }
   return a;
 }
 function describeAction(name, rawArgs = {}) {
@@ -213,15 +337,21 @@ function searchGate(turn, query) {
   return 'enough';
 }
 const SEARCH_BLOCK_NOTE = "Qayta qidirma: shu turnda allaqachon qidirilgan, oldingi manbalar [1][2]... yetarli. Endi o'shalardan javob yoz.";
-// Modelga ixcham natija: top 6, snippet <=220, jami <=1800 belgi
-function compactSearchData(query, results) {
-  let items = results.slice(0, 6).map(r => ({ n: r.n, title: String(r.title || '').slice(0, 90), domain: r.domain, snippet: String(r.snippet || '').slice(0, 220) }));
-  const note = "Javobni SHU natijalardan yoz, har faktga [1] [2] iqtibos qo'y. Qayta web_search chaqirma — bitta qidiruv yetarli. Snippet yetmasa fetch_page bilan eng mos sahifani och. Manbalar chatda avtomatik chiqadi, URL ro'yxatini takrorlama.";
-  let data = { query: String(query || '').slice(0, 80), results: items, note };
-  while (JSON.stringify(data).length > 1800 && items.length > 3) { items = items.slice(0, -1); data = { ...data, results: items }; }
-  while (JSON.stringify(data).length > 1800) {
+// Modelga ixcham natija: top 6, snippet <=220, jami <=1800 belgi (Groq: <=700)
+function compactSearchData(query, results, cap = 1800) {
+  const groqCap = cap <= 700;
+  let items = results.slice(0, groqCap ? 3 : 6).map(r => ({
+    n: r.n, title: String(r.title || '').slice(0, groqCap ? 60 : 90), domain: r.domain,
+    snippet: String(r.snippet || '').slice(0, groqCap ? 110 : 220)
+  }));
+  const note = groqCap
+    ? "Shu natijalardan javob yoz, [1] [2] iqtibos qo'y. Qayta qidirma."
+    : "Javobni SHU natijalardan yoz, har faktga [1] [2] iqtibos qo'y. Qayta web_search chaqirma — bitta qidiruv yetarli. Snippet yetmasa fetch_page bilan eng mos sahifani och. Manbalar chatda avtomatik chiqadi, URL ro'yxatini takrorlama.";
+  let data = { query: String(query || '').slice(0, groqCap ? 50 : 80), results: items, note };
+  while (JSON.stringify(data).length > cap && items.length > 2) { items = items.slice(0, -1); data = { ...data, results: items }; }
+  while (JSON.stringify(data).length > cap) {
     const longest = items.reduce((m, x) => (x.snippet.length > (m?.snippet.length || 0) ? x : m), null);
-    if (!longest || longest.snippet.length <= 40) break;
+    if (!longest || longest.snippet.length <= 30) break;
     longest.snippet = longest.snippet.slice(0, Math.floor(longest.snippet.length * 0.7));
   }
   return data;
@@ -295,6 +425,18 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
     case 'group_fill': {
       const gr = await fetchTenant('groups', userId);
       return { data: gr.map(briefGroup), summary: gr.length + ' ta guruh' };
+    }
+    case 'chart_data': {
+      let data;
+      if (a.kind === 'payment_methods' || a.kind === 'monthly_finance') {
+        data = aggregateChartData(a.kind, { payments: await allPayments(userId) }, a);
+      } else if (a.kind === 'group_fill') {
+        data = aggregateChartData(a.kind, { groups: await fetchTenant('groups', userId) }, a);
+      } else if (a.kind === 'attendance_rate') {
+        data = aggregateChartData(a.kind, { attendances: await fetchTenant('attendances', userId) }, a);
+      } else throw new Error('Noma\'lum grafik turi: ' + a.kind);
+      const points = data.labels.length;
+      return { data, summary: points ? `Grafik ma'lumoti tayyor: ${data.title} (${points} ta nuqta)` : `Grafik uchun ma'lumot yo'q: ${data.title}` };
     }
     // ── WRITE ──
     case 'add_student': {
@@ -420,15 +562,15 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       ctx.turn.searches.push({ query: a.query, count: results.length });
       if (!results.length) throw new Error(`"${a.query}" bo'yicha internetda natija topilmadi. Boshqa so'zlar bilan qayta qidirib ko'r yoki bilmasligingni ayt — to'qima.`);
       return {
-        data: compactSearchData(a.query, results),
+        data: compactSearchData(a.query, results, ctx.provider === 'groq' ? 700 : 1800),
         summary: `${results.length} ta manba topildi`,
         sources: results
       };
     }
     case 'fetch_page': {
       const page = await fetchPage(a.url);
-      const cap = ctx.provider === 'groq' ? 3000 : 6000;
-      return { data: { title: page.title, url: page.url, domain: page.domain, text: page.text.slice(0, cap), note: 'Shu matndan javob yoz va manba raqamini iqtibos qil. Qayta qidirma.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
+      const cap = ctx.provider === 'groq' ? 520 : 6000; // JSON bilan jami ~700 belgi (Groq TPM)
+      return { data: { title: String(page.title || '').slice(0, 60), url: page.url, domain: page.domain, text: page.text.slice(0, cap), note: 'Shu matndan javob yoz, iqtibos qil. Qayta qidirma.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
     }
     default: throw new Error('Noma\'lum vosita: ' + name);
   }
@@ -599,4 +741,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
+module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
