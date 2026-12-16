@@ -16,6 +16,8 @@ const { authLimiter, uploadLimiter } = require('../config/rateLimiters');
 const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const { deleteFromR2, extractKeyFromUrl, isR2Configured } = require('../config/r2');
 const { adminNameOf, adminNamePayload, adminNameAliases, adminNameNeedsSync } = require('../utils/adminName');
+const crypto = require('crypto');
+const { recordSession } = require('../utils/deviceSessions');
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -126,13 +128,16 @@ router.post('/login', authLimiter, async (req, res) => {
             }
         }
 
+        const sid = crypto.randomUUID();
         const token = jwt.sign(
-            { id: String(rowId(user)), email: user.email, fullName: adminNameOf(user), role: user.role },
+            { id: String(rowId(user)), email: user.email, fullName: adminNameOf(user), role: user.role, sid },
             process.env.JWT_SECRET,
             { expiresIn: '30d' }
         );
 
         await syncAdminName(user);
+        // Qurilmani sessiyalar ro'yxatiga yozamiz (xato loginni to'xtatmaydi)
+        try { await recordSession(rowId(user), req, sid); } catch (e) { console.warn('Sessiya yozish:', e.message); }
         const clean = outUser(user);
 
         res.json({

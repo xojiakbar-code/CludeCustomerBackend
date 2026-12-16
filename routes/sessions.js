@@ -8,6 +8,7 @@ const bcrypt = require('bcryptjs');
 const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { deleteFromR2, extractKeyFromUrl } = require('../config/r2');
+const { parseSettings, sessionsOf, revokeSessions, loadSettings, saveSettings, recordSession } = require('../utils/deviceSessions');
 
 // ============================================================
 // SESSIONS HELPERS
@@ -59,81 +60,122 @@ function pick(obj, ...names) {
 function rowId(row) { return pick(row, 'id', '_id'); }
 
 // ─────────────────────────────────────────────────────────────
-// GET /api/auth/sessions
+// GET /api/auth/sessions — barcha ulangan qurilmalar
+// Sessiyalar admincustomers.telegramsettings JSON ichida saqlanadi.
+// Joriy sessiya shu so'rovda yoziladi/yangilanadi (eski token ham).
 // ─────────────────────────────────────────────────────────────
 router.get('/sessions', authAdminCustomer, async (req, res) => {
     try {
         const userId = req.userId;
+        const currentId = req.sessionId;
+        let settings;
+        try {
+            settings = await recordSession(userId, req, currentId, parseSettings(req.user));
+        } catch (e) {
+            console.warn('Sessiya yozish:', e.message);
+            settings = parseSettings(req.user);
+        }
 
-        // ❗ TUZATILDI: userid + lastactive — kichik harfli
-        const { data: allSessions } = await supabase.from('sessions').select('*').limit(1000);
-        const sessions = (allSessions || [])
-            .filter(s => String(pick(s, 'userid', 'userId')) === String(userId))
-            .sort((a, b) => new Date(pick(b, 'lastactive', 'lastActive') || 0) - new Date(pick(a, 'lastactive', 'lastActive') || 0))
-            .map(s => ({
-                ...s,
-                id: String(rowId(s)),
-                _id: String(rowId(s)),
-                userId: pick(s, 'userid', 'userId'),
-                userid: pick(s, 'userid', 'userId'),
-                lastActive: pick(s, 'lastactive', 'lastActive'),
-                lastactive: pick(s, 'lastactive', 'lastActive')
-            }));
+        let list = sessionsOf(settings).map(s => ({
+            id: String(s.id),
+            deviceName: s.name || s.deviceName || 'Qurilma',
+            customName: s.name || null,
+            browser: s.browser || null,
+            os: s.os || null,
+            deviceType: s.deviceType || 'desktop',
+            ip: s.ip || null,
+            location: s.location || null,
+            firstSeen: s.firstSeen || null,
+            lastActive: s.lastSeen || s.firstSeen || null,
+            isCurrent: String(s.id) === String(currentId),
+            appVersion: 'CludeCRM'
+        }));
 
-        const currentSession = {
-            id: 'current',
-            deviceName: (() => {
-                const ua = req.headers['user-agent'] || '';
-                const browser = getBrowser(ua);
-                const type = getDeviceType(ua);
-                return browser && browser !== 'Noma\'lum' ? `${browser} (${type})` : 'Bu qurilma';
-            })(),
-            deviceType: getDeviceType(req.headers['user-agent'] || ''),
-            browser: getBrowser(req.headers['user-agent'] || ''),
-            ip: req.ip || req.connection.remoteAddress || 'Noma\'lum',
-            location: 'Toshkent, O\'zbekiston',
-            lastActive: new Date().toISOString(),
-            isCurrent: true, isOfficial: true,
-            systemVersion: getSystemVersion(req.headers['user-agent'] || ''),
-            appVersion: 'CludeCRM',
-            mac: null
-        };
+        // Eski sessions jadvalida yozuv qolgan bo'lsa — ularni ham ko'rsatamiz
+        try {
+            const { data: legacyRows } = await supabase.from('sessions').select('*').eq('userid', String(userId)).limit(100);
+            (legacyRows || []).forEach(r => {
+                const id = 'table-' + String(rowId(r));
+                if (list.some(x => x.id === id)) return;
+                list.push({
+                    id,
+                    deviceName: pick(r, 'devicename', 'deviceName') || 'Qurilma',
+                    customName: null,
+                    browser: pick(r, 'browser') || null,
+                    os: pick(r, 'os', 'systemversion', 'systemVersion') || null,
+                    deviceType: 'desktop',
+                    ip: pick(r, 'ip') || null,
+                    location: pick(r, 'location') || null,
+                    firstSeen: pick(r, 'createdat', 'createdAt') || null,
+                    lastActive: pick(r, 'lastactive', 'lastActive') || null,
+                    isCurrent: false,
+                    appVersion: 'CludeCRM'
+                });
+            });
+        } catch (e) { /* jadval bo'lmasligi mumkin */ }
 
-        res.json({ success: true, data: [currentSession, ...sessions], currentSessionId: 'current' });
+        list.sort((a, b) => (b.isCurrent - a.isCurrent) || (new Date(b.lastActive || 0) - new Date(a.lastActive || 0)));
+        res.json({ success: true, data: list, currentSessionId: currentId });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
 });
 
 // ─────────────────────────────────────────────────────────────
-// DELETE /api/auth/sessions/terminate-all
-// ⭐ DIQQAT: Bu route /sessions/:id dan OLDIN turishi shart!
+// PUT /api/auth/sessions/:id/rename
+// ─────────────────────────────────────────────────────────────
+router.put('/sessions/:id/rename', authAdminCustomer, async (req, res) => {
+    try {
+        const id = req.params.id === 'current' ? req.sessionId : req.params.id;
+        const name = String((req.body || {}).deviceName || '').trim().slice(0, 60);
+        if (!name) return res.status(400).json({ success: false, message: 'Qurilma nomi majburiy!' });
+        const { settings } = await loadSettings(req.userId);
+        let found = false;
+        const deviceSessions = sessionsOf(settings).map(s => {
+            if (String(s.id) === String(id)) { found = true; return { ...s, name }; }
+            return s;
+        });
+        if (!found) return res.status(404).json({ success: false, message: 'Qurilma topilmadi!' });
+        await saveSettings(req.userId, { ...settings, deviceSessions });
+        res.json({ success: true, message: 'Qurilma nomi yangilandi!' });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// DELETE /api/auth/sessions/terminate-all — joriyidan boshqalar
+// ⚠ /sessions/:id dan OLDIN turishi shart!
 // ─────────────────────────────────────────────────────────────
 router.delete('/sessions/terminate-all', authAdminCustomer, async (req, res) => {
     try {
-        const userId = req.userId;
-        await supabase.from('sessions').delete().eq('userid', String(userId));
-        res.json({ success: true, message: 'Barcha sessiyalar tugatildi!' });
+        const { settings } = await loadSettings(req.userId);
+        const others = sessionsOf(settings).filter(s => String(s.id) !== String(req.sessionId)).map(s => s.id);
+        await saveSettings(req.userId, revokeSessions(settings, others));
+        try { await supabase.from('sessions').delete().eq('userid', String(req.userId)); } catch (e) {}
+        res.json({ success: true, message: 'Barcha boshqa sessiyalar tugatildi!', terminated: others.length });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
 });
 
 // ─────────────────────────────────────────────────────────────
-// DELETE /api/auth/sessions/:id
+// DELETE /api/auth/sessions/:id — bitta sessiyani tugatish
+// Token bekor qilinganlar ro'yxatiga tushadi, middleware kiritmaydi.
 // ─────────────────────────────────────────────────────────────
 router.delete('/sessions/:id', authAdminCustomer, async (req, res) => {
     try {
-        const { id } = req.params;
-        const userId = req.userId;
-
-        if (id === 'current') return res.status(400).json({ success: false, message: 'Joriy sessiyani o\'chirib bo\'lmaydi!' });
-
-        const { data: deleted, error } = await supabase.from('sessions').delete().eq('id', String(id)).eq('userid', String(userId)).select('id');
-        if (error) throw error;
-        if (!deleted || deleted.length === 0) return res.status(404).json({ success: false, message: 'Topilmadi!' });
-
-        res.json({ success: true, message: 'Sessiya tugatildi!' });
+        const id = req.params.id === 'current' ? req.sessionId : req.params.id;
+        if (String(id).startsWith('table-')) {
+            await supabase.from('sessions').delete().eq('id', String(id).slice(6)).eq('userid', String(req.userId));
+            return res.json({ success: true, message: 'Sessiya tugatildi!' });
+        }
+        const { settings } = await loadSettings(req.userId);
+        if (!sessionsOf(settings).some(s => String(s.id) === String(id))) {
+            return res.status(404).json({ success: false, message: 'Qurilma topilmadi!' });
+        }
+        await saveSettings(req.userId, revokeSessions(settings, [id]));
+        res.json({ success: true, message: 'Sessiya tugatildi!', isCurrent: String(id) === String(req.sessionId) });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server xatosi!', error: error.message });
     }
