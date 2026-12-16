@@ -702,7 +702,7 @@ router.put('/map-center', authAdminCustomer, async (req, res) => {
         // Yo'llar keshini cheklaymiz: geometry nuqtalari va umumiy hajm
         let routes = {};
         if (body.routes && typeof body.routes === 'object' && !Array.isArray(body.routes)) {
-            for (const [tid, r] of Object.entries(body.routes).slice(0, 200)) {
+            for (const [tid, r] of Object.entries(body.routes).slice(0, 600)) {
                 if (!r || !Array.isArray(r.geometry)) continue;
                 routes[String(tid).slice(0, 64)] = {
                     fromLat: parseFloat(r.fromLat), fromLng: parseFloat(r.fromLng),
