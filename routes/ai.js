@@ -40,7 +40,7 @@ router.get('/settings', authAdminCustomer, async (req, res) => {
 
 router.post('/settings', authAdminCustomer, async (req, res) => {
   try {
-    const provider = ['gemini', 'openai', 'anthropic'].includes(req.body?.provider) ? req.body.provider : 'gemini';
+    const provider = ['gemini', 'groq', 'openai', 'anthropic'].includes(req.body?.provider) ? req.body.provider : 'gemini';
     const model = String(req.body?.model || '').trim() || DEFAULT_MODELS[provider];
     let key = String(req.body?.apiKey || '').trim();
     const { s } = await getSettings(req.userId);
@@ -49,7 +49,7 @@ router.post('/settings', authAdminCustomer, async (req, res) => {
     if (!key) return res.status(400).json({ success: false, message: 'API kalit kiriting!' });
     await testProvider({ provider, model, key }); // xato bo'lsa saqlanmaydi
     await saveAi(req.userId, { provider, model, keyEnc: encryptToken(key), updatedAt: new Date().toISOString() });
-    res.json({ success: true, message: 'AI ulandi ✅', provider, model, keyMasked: maskToken(key) });
+    res.json({ success: true, message: 'AI ulandi', provider, model, keyMasked: maskToken(key) });
   } catch (e) { res.status(400).json({ success: false, message: e.message }); }
 });
 
@@ -85,6 +85,7 @@ Qoidalar:
 5. Javobni foydalanuvchi tilida yoz (odatda o'zbekcha), qisqa va aniq, kerak bo'lsa ro'yxat/jadval (markdown) ishlat. Summalarni "300 000 so'm" ko'rinishida yoz.
 6. Bugungi sana (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
+const stripEmoji = t => String(t || '').replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/  +/g, ' ');
 // NDJSON stream yordamchisi
 function streamer(res) {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
@@ -96,7 +97,7 @@ async function runTurn(req, res, messages, existingSend) {
   try {
     const { s } = await getSettings(req.userId);
     const ai = aiOf(s);
-    if (!ai?.keyEnc) { send({ type: 'error', message: 'AI ulanmagan. ⚙️ tugmasidan API kalit kiriting.' }); return res.end(); }
+    if (!ai?.keyEnc) { send({ type: 'error', message: 'AI ulanmagan. Sozlamalar tugmasidan API kalit kiriting.' }); return res.end(); }
     const key = decryptToken(ai.keyEnc);
     if (!key) { send({ type: 'error', message: 'Saqlangan kalitni ochib bo\'lmadi, qayta kiriting.' }); return res.end(); }
     const provider = ai.provider || 'gemini';
@@ -106,7 +107,7 @@ async function runTurn(req, res, messages, existingSend) {
       send({ type: 'thinking', label: iter === 0 ? 'Reja tuzayapman...' : 'Davom etyapman...' });
       const r = await callProvider({ provider, model, key, system: SYSTEM, messages, tools: TOOLS });
       if (!r.toolCalls.length) {
-        const text = r.text || 'Tayyor.';
+        const text = stripEmoji(r.text || 'Tayyor.');
         // chunked reveal
         for (let i = 0; i < text.length; i += 40) { send({ type: 'text', delta: text.slice(i, i + 40) }); await new Promise(rs => setTimeout(rs, 12)); }
         messages.push({ role: 'assistant', content: text });
@@ -114,7 +115,7 @@ async function runTurn(req, res, messages, existingSend) {
         return res.end();
       }
       messages.push({ role: 'assistant', content: r.text || '', toolCalls: r.toolCalls });
-      if (r.text) send({ type: 'text', delta: r.text });
+      if (r.text) send({ type: 'text', delta: stripEmoji(r.text) });
       for (let ci = 0; ci < r.toolCalls.length; ci++) {
         const call = r.toolCalls[ci];
         const tool = toolByName[call.name];
@@ -127,7 +128,7 @@ async function runTurn(req, res, messages, existingSend) {
         if (tool.write) {
           for (const rest of r.toolCalls.slice(ci + 1)) messages.push({ role: 'tool', toolCallId: rest.id, name: rest.name, content: { skipped: true, message: 'Tasdiqlash kutilayotgani uchun o\'tkazib yuborildi, keyin qayta chaqir.' } });
           send({
-            type: 'confirm_request', tool: call.name, label: tool.label, source: tool.source,
+            type: 'confirm_request', tool: call.name, icon: tool.icon || 'pen-line', label: tool.label, source: tool.source,
             description: describeAction(call.name, call.args), args: call.args, danger: !!tool.danger,
             token: signAction(req.userId, call.name, call.args),
             toolCallId: call.id, messages
@@ -136,9 +137,10 @@ async function runTurn(req, res, messages, existingSend) {
           return res.end();
         }
         const t0 = Date.now();
-        send({ type: 'tool_start', tool: call.name, label: tool.label, source: tool.source, args: call.args });
+        send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'sparkles', label: tool.label, source: tool.source, args: call.args });
         try {
-          const out = await execute(req.userId, call.name, call.args);
+          const out = await execute(req.userId, call.name, call.args, { provider, key });
+          if (out.images?.length) send({ type: 'images', images: out.images });
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });
         } catch (e) {
@@ -155,25 +157,35 @@ async function runTurn(req, res, messages, existingSend) {
   }
 }
 
+function sanitizeMessages(list) {
+  return (Array.isArray(list) ? list.slice(-40) : []).map(m => {
+    const out = { ...m };
+    if (Array.isArray(out.images)) out.images = out.images.slice(0, 2).filter(i => i && typeof i.data === 'string' && i.data.length < 2500000 && /^image\/(jpeg|png|webp|gif)$/.test(i.mime || ''));
+    if (!out.images?.length) delete out.images;
+    return out;
+  });
+}
 router.post('/chat', authAdminCustomer, chatLimiter, async (req, res) => {
-  const messages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-40) : [];
+  const messages = sanitizeMessages(req.body?.messages);
   if (!messages.length) return res.status(400).json({ success: false, message: 'Xabar yo\'q' });
   await runTurn(req, res, messages);
 });
 
 router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
-  const messages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-40) : [];
+  const messages = sanitizeMessages(req.body?.messages);
   let data;
   try { data = verifyAction(req.userId, req.body?.token); }
   catch (e) { return res.status(400).json({ success: false, message: e.message }); }
   const send = streamer(res);
   const tool = toolByName[data.name];
   const t0 = Date.now();
-  send({ type: 'tool_start', tool: data.name, label: tool?.label || data.name, source: tool?.source || 'CRM', args: data.args });
+  send({ type: 'tool_start', tool: data.name, icon: tool?.icon || 'pen-line', label: tool?.label || data.name, source: tool?.source || 'CRM', args: data.args });
   let content;
   if (req.body?.approved) {
     try {
-      const out = await execute(req.userId, data.name, data.args);
+      const { s: st } = await getSettings(req.userId); const aiS = aiOf(st);
+      const out = await execute(req.userId, data.name, data.args, { provider: aiS?.provider, key: aiS?.keyEnc ? decryptToken(aiS.keyEnc) : null });
+      if (out.images?.length) send({ type: 'images', images: out.images });
       send({ type: 'tool_end', tool: data.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
       content = out.data;
     } catch (e) {
