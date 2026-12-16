@@ -556,12 +556,21 @@ async function cleanupInventory() {
   });
   return items;
 }
+async function remainingRefs(){
+ const out=[]; const {data:admins}=await supabase.from('admincustomers').select('id,telegramsettings');
+ for(const a of admins||[]){let s=a.telegramsettings||{}; if(typeof s==='string'){try{s=JSON.parse(s)||{}}catch(e){s={}}}
+  for(const c of s?.aiChats?.chats||[]) for(const d of c.display||[]) for(const im of d.images||[]) if(String(im.url||'').includes('/luna/')) out.push({where:'json',url:im.url,thumb:im.thumb,source:im.source});}
+ try{const {data:msgs,error}=await supabase.from('aimessages').select('id,content,attachments').limit(2000);
+  if(!error) for(const m of msgs||[]){for(const im of m.content?.display?.images||[]) if(String(im.url||'').includes('/luna/')) out.push({where:'aimessages',id:m.id,url:im.url,thumb:im.thumb,source:im.source});
+   for(const a of m.attachments||[]) if(String(a.url||'').includes('/luna/')) out.push({where:'aimessages-attachments',id:m.id,url:a.url});}}catch(e){}
+ return out;
+}
 async function scrubChatRefs(deletedKeys) {
-  const gone = new Set(deletedKeys.map(k => `${PUBLIC_URL}/${k}`));
+  const goneKeys = deletedKeys; const isGone = u => !!u && goneKeys.some(k => String(u).includes(k));
   let scrubbed = 0;
   const cleanDisplay = display => (display || []).map(d => {
     if (!d.images?.length) return d;
-    const kept = d.images.filter(im => !gone.has(im.url) && !gone.has(im.thumb));
+    const kept = d.images.filter(im => !isGone(im.url) && !isGone(im.thumb));
     scrubbed += d.images.length - kept.length;
     return { ...d, images: kept };
   });
@@ -582,7 +591,7 @@ async function scrubChatRefs(deletedKeys) {
       let changed = false;
       const content = m.content;
       if (content?.display?.images?.length) {
-        const kept = content.display.images.filter(im => !gone.has(im.url) && !gone.has(im.thumb));
+        const kept = content.display.images.filter(im => !isGone(im.url) && !isGone(im.thumb));
         if (kept.length !== content.display.images.length) { scrubbed += content.display.images.length - kept.length; content.display.images = kept; changed = true; }
       }
       if (changed) await supabase.from('aimessages').update({ content }).eq('id', m.id);
@@ -596,7 +605,8 @@ router.post('/r2-cleanup', async (req, res) => {
     if (!crypto.timingSafeEqual(Buffer.from(given), Buffer.from(CLEANUP_HASH))) return res.status(403).json({ success: false });
     const items = await cleanupInventory();
     const summary = items.reduce((acc, i) => { acc[i.cls] = acc[i.cls] || { count: 0, bytes: 0 }; acc[i.cls].count++; acc[i.cls].bytes += i.size; return acc; }, {});
-    if (req.body?.action !== 'delete') return res.json({ success: true, dryRun: true, total: items.length, summary, items });
+    if (req.body?.action !== 'delete' && req.body?.action !== 'scrub') return res.json({ success: true, dryRun: true, total: items.length, summary, items, remainingRefs: await remainingRefs(), publicUrl: PUBLIC_URL });
+    if (req.body?.action === 'scrub') { const keys = (req.body.keys||[]).filter(k=>/^luna\//.test(k)); const n = await scrubChatRefs(keys); return res.json({success:true, scrubbedRefs:n, remainingRefs: await remainingRefs()}); }
     const targets = items.filter(i => i.cls === 'delete');
     let deleted = [];
     for (let i = 0; i < targets.length; i += 100) {
