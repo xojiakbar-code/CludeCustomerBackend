@@ -1,6 +1,37 @@
 // AI provayder adapterlari: Gemini / OpenAI / Anthropic.
 // Ichki xabar formati: {role:'user'|'assistant'|'tool', content, toolCalls?:[{id,name,args}], toolCallId, name}
-const DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', groq: 'llama-3.3-70b-versatile', openai: 'gpt-4o-mini', anthropic: 'claude-sonnet-4-5' };
+const DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-120b', openai: 'gpt-4o-mini', anthropic: 'claude-sonnet-4-5' };
+// Tanlanadigan modellar (2026-12 tekshirilgan; Groq'da Llama endi faqat enterprise)
+const CURATED_MODELS = {
+  groq: [
+    { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (tavsiya)' },
+    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (tez)' },
+    { id: 'qwen/qwen3.8-27b', label: 'Qwen3.8 27B' },
+    { id: 'openai/gpt-oss-safeguard-20b', label: 'GPT-OSS Safeguard 20B' }
+  ],
+  gemini: [
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (tavsiya)' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (kuchli)' },
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }
+  ],
+  openai: [
+    { id: 'gpt-4o-mini', label: 'GPT-4o mini (tavsiya)' },
+    { id: 'gpt-4o', label: 'GPT-4o' },
+    { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini' }
+  ],
+  anthropic: [
+    { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (tavsiya)' },
+    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (tez)' },
+    { id: 'claude-opus-4-5', label: 'Claude Opus 4.5 (kuchli)' }
+  ]
+};
+// Eski saqlangan ishlamaydigan modelni yangisiga almashtirish
+function normalizeModel(provider, model) {
+  const m = String(model || '').trim();
+  if (!m) return DEFAULT_MODELS[provider] || m;
+  if (provider === 'groq' && /llama/i.test(m)) return DEFAULT_MODELS.groq;
+  return m;
+}
 const IMAGE_MODELS = { gemini: 'gemini-2.5-flash-image', openai: 'gpt-image-1' };
 
 function friendlyError(provider, status, bodyText) {
@@ -8,7 +39,7 @@ function friendlyError(provider, status, bodyText) {
   if (status === 400 && /api key|API_KEY/i.test(t)) return "API kalit noto'g'ri. Sozlamalarda kalitni tekshiring.";
   if (status === 401 || status === 403) return "API kalit qabul qilinmadi (401/403). Kalitni tekshirib qayta kiriting.";
   if (status === 429) return provider === 'groq' ? "Groq limiti tugadi (429). Biroz kutib qayta urining yoki modelni almashtiring." : "Limit tugadi (429). Biroz kutib qayta urining yoki boshqa kalit/model tanlang.";
-  if (status === 404) return "Model topilmadi (404). Model nomini tekshiring.";
+  if (status === 404) return "Model topilmadi (404). Sozlamalarda Model ro'yxatidan boshqa model tanlang (masalan \"Modellarni yangilash\" tugmasini bosing).";
   return `AI xizmati xato qaytardi (${status}). ${t.slice(0, 160)}`;
 }
 async function postJson(url, headers, body, fetchImpl) {
@@ -123,10 +154,49 @@ const canGenerateImage = provider => provider === 'gemini' || provider === 'open
 async function callProvider(opts) {
   const fn = CALLERS[opts.provider];
   if (!fn) throw new Error('Noma\'lum provayder: ' + opts.provider);
-  return fn({ ...opts, model: opts.model || DEFAULT_MODELS[opts.provider] });
+  return fn({ ...opts, model: normalizeModel(opts.provider, opts.model) });
 }
 async function testProvider({ provider, model, key, fetchImpl }) {
   const r = await callProvider({ provider, model, key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [{ name: 'noop', description: 'hech narsa', schema: { type: 'object', properties: {} } }], fetchImpl });
   return { ok: true, sample: (r.text || '').slice(0, 60) };
 }
-module.exports = { callProvider, testProvider, generateImage, canGenerateImage, DEFAULT_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };
+const NON_CHAT = /whisper|tts|guard|embed|image|dall-e|audio|moderation|transcri|orpheus|playai|prompt-guard|compound|aqa|veo|imagen|lyria|robotics|computer-use/i;
+async function getJson(url, headers, fetchImpl) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const res = await (fetchImpl || fetch)(url, { headers, signal: ctrl.signal });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch (e) {}
+    return { status: res.status, json, text };
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error("Modellar ro'yxati 30 soniyada kelmadi. Qayta urining.");
+    throw new Error('AI xizmatiga ulanib bo\'lmadi: ' + e.message);
+  } finally { clearTimeout(timer); }
+}
+async function listModels({ provider, key, fetchImpl }) {
+  let ids = [];
+  if (provider === 'groq' || provider === 'openai') {
+    const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : 'https://api.openai.com/v1/models';
+    const { status, json, text } = await getJson(url, { Authorization: 'Bearer ' + key }, fetchImpl);
+    if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+    ids = (json.data || []).map(m => m.id).filter(Boolean);
+    if (provider === 'openai') ids = ids.filter(id => /^(gpt-|o[134]-|chatgpt-)/.test(id));
+  } else if (provider === 'gemini') {
+    const { status, json, text } = await getJson('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { 'x-goog-api-key': key }, fetchImpl);
+    if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+    ids = (json.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => String(m.name || '').replace(/^models\//, '')).filter(Boolean);
+  } else if (provider === 'anthropic') {
+    const { status, json, text } = await getJson('https://api.anthropic.com/v1/models?limit=100', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, fetchImpl);
+    if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+    ids = (json.data || []).map(m => m.id).filter(Boolean);
+  } else throw new Error('Noma\'lum provayder: ' + provider);
+  ids = [...new Set(ids.filter(id => !NON_CHAT.test(id)))];
+  const curated = CURATED_MODELS[provider] || [];
+  const labelOf = id => (curated.find(c => c.id === id) || {}).label || (/qwen/i.test(id) ? id + ' (Qwen)' : id);
+  // Tavsiya etilganlar tepada, keyin qolganlar alifbo tartibida
+  const rank = id => { const i = curated.findIndex(c => c.id === id); return i === -1 ? 99 : i; };
+  ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return ids.map(id => ({ id, label: labelOf(id) }));
+}
+module.exports = { callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };

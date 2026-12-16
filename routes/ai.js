@@ -8,7 +8,7 @@ const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction } = require('../services/aiTools');
-const { callProvider, testProvider, DEFAULT_MODELS } = require('../services/aiProviders');
+const { callProvider, testProvider, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
 
 const chatLimiter = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Juda ko'p so'rov. Biroz kuting." } });
 
@@ -32,16 +32,16 @@ router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
     const ai = aiOf(s);
-    if (!ai || !ai.keyEnc) return res.json({ success: true, configured: false, defaults: DEFAULT_MODELS });
+    if (!ai || !ai.keyEnc) return res.json({ success: true, configured: false, defaults: DEFAULT_MODELS, curated: CURATED_MODELS });
     const key = decryptToken(ai.keyEnc) || '';
-    res.json({ success: true, configured: true, provider: ai.provider, model: ai.model || DEFAULT_MODELS[ai.provider], keyMasked: key ? maskToken(key) : '••••••••', defaults: DEFAULT_MODELS });
+    res.json({ success: true, configured: true, provider: ai.provider, model: normalizeModel(ai.provider, ai.model), keyMasked: key ? maskToken(key) : '••••••••', defaults: DEFAULT_MODELS, curated: CURATED_MODELS });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 router.post('/settings', authAdminCustomer, async (req, res) => {
   try {
     const provider = ['gemini', 'groq', 'openai', 'anthropic'].includes(req.body?.provider) ? req.body.provider : 'gemini';
-    const model = String(req.body?.model || '').trim() || DEFAULT_MODELS[provider];
+    const model = normalizeModel(provider, req.body?.model);
     let key = String(req.body?.apiKey || '').trim();
     const { s } = await getSettings(req.userId);
     const old = aiOf(s);
@@ -50,6 +50,23 @@ router.post('/settings', authAdminCustomer, async (req, res) => {
     await testProvider({ provider, model, key }); // xato bo'lsa saqlanmaydi
     await saveAi(req.userId, { provider, model, keyEnc: encryptToken(key), updatedAt: new Date().toISOString() });
     res.json({ success: true, message: 'AI ulandi', provider, model, keyMasked: maskToken(key) });
+  } catch (e) { res.status(400).json({ success: false, message: e.message }); }
+});
+
+// Jonli modellar ro'yxati (kalit bilan provayderdan)
+router.post('/models', authAdminCustomer, chatLimiter, async (req, res) => {
+  try {
+    const provider = ['gemini', 'groq', 'openai', 'anthropic'].includes(req.body?.provider) ? req.body.provider : null;
+    if (!provider) return res.status(400).json({ success: false, message: 'Provayder tanlang' });
+    let key = String(req.body?.apiKey || '').trim();
+    if (!key || key.includes('...') || key.includes('•')) {
+      const { s } = await getSettings(req.userId);
+      const old = aiOf(s);
+      key = (old?.keyEnc && old.provider === provider) ? (decryptToken(old.keyEnc) || '') : '';
+    }
+    if (!key) return res.status(400).json({ success: false, message: 'Avval API kalitni kiriting, keyin modellarni yangilang.' });
+    const models = await listModels({ provider, key });
+    res.json({ success: true, provider, models, curated: CURATED_MODELS[provider] || [] });
   } catch (e) { res.status(400).json({ success: false, message: e.message }); }
 });
 
@@ -101,7 +118,7 @@ async function runTurn(req, res, messages, existingSend) {
     const key = decryptToken(ai.keyEnc);
     if (!key) { send({ type: 'error', message: 'Saqlangan kalitni ochib bo\'lmadi, qayta kiriting.' }); return res.end(); }
     const provider = ai.provider || 'gemini';
-    const model = ai.model || DEFAULT_MODELS[provider];
+    const model = normalizeModel(provider, ai.model);
 
     for (let iter = 0; iter < 8; iter++) {
       send({ type: 'thinking', label: iter === 0 ? 'Reja tuzayapman...' : 'Davom etyapman...' });
