@@ -254,6 +254,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM hisoboti (oylik daromad, to'lov usullari ulushi, guruhlar to'lishi, davomat foizi, qarzdorlik) bo'lsa avval o'qish vositasidan HAQIQIY raqamlarni ol, keyin o'shalarni grafik qil — CRM raqamini hech qachon to'qima. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
+- FAKTIK/JORIY savol (kompaniya/mahsulot egasi, kim yaratgan, narx, limit/bepul tarif, statistika, yangilik, sana, versiya, umumiy bilim) bo'lsa AVVAL web_search chaqir, xotirangdan javob berma — xotira xato bo'lishi mumkin (masalan Muse — Meta, Claude — Anthropic, ikkalasi ham OpenAI emas). Javobni qidiruv natijalaridan yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Snippet yetmasa fetch_page bilan eng mos sahifani och (narx/limit jadvali uchun rasmiy docs). Qidiruv natija bermasa "topilmadi" deb ayt, to'qima. CRM savoli, salomlashish, kod yozish va ijodiy topshiriqda web_search kerak emas.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
 // ── Token dietasi: ixcham sxema + vazifaga mos vosita to'plami ──
@@ -301,7 +302,7 @@ function selectTools(messages) {
   if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
     // Grafik: CRM mavzusi bo'lsa o'qish vositalari ham (haqiqiy raqam), umumiy statistika bo'lsa faqat make_chart
     const crmTopic = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t);
-    names = crmTopic ? ['plan', ...READ_TOOLS, 'make_chart'] : ['plan', 'make_chart'];
+    names = crmTopic ? ['plan', ...READ_TOOLS, 'make_chart'] : ['plan', 'web_search', 'fetch_page', 'make_chart'];
     if (image) names.push('search_image', 'generate_image');
   }
   else if (image && !write && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['plan', 'search_image', 'generate_image'];
@@ -330,6 +331,11 @@ function selectTools(messages) {
     if (/profil/.test(t)) names.push('get_profile');
     if (image) names.push('search_image', 'generate_image');
     if (chart) names.push('make_chart');
+  } else if (!/qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t) && !wantsCode(messages) && /qaysi|kimga|kim yarat|kim asos|tegishli|egasi|kompaniya|narx|limit|bepul|statistika|yangilik|hozirgi|qachon|qayerda|qancha|necha|nechta|aholi|dunyo|versiya|chiqdi|modeli|mahsulot|cloudflare|google|meta|openai|anthropic|gemini|chatgpt|claude|muse|llama|qwen|groq|nima o'zi|nima bu|qanday ishlaydi|farqi/.test(t)) {
+    // Faktik/joriy savol — internetdan qidirib, manba bilan javob (Google AI kabi)
+    names = ['plan', 'web_search', 'fetch_page'];
+    if (chart) names.push('make_chart');
+    if (image) names.push('search_image', 'generate_image');
   } else if (read) { names = ['plan', ...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); if (chart) names.push('make_chart'); }
   else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
   const set = new Set(names);
@@ -350,7 +356,7 @@ function trimMessages(messages) {
     .slice(-4)
     .map(m => ({ role: m.role, content: String(m.content || '').slice(0, 400) }));
   const current = messages.slice(lastUser).map(m => {
-    if (m.role === 'tool') return { ...m, content: truncVal(m.content, 1000) };
+    if (m.role === 'tool') return { ...m, content: truncVal(m.content, (m.name === 'web_search' || m.name === 'fetch_page') ? 4200 : 1000) };
     if (m.role === 'assistant') return { ...m, content: String(m.content || '').slice(0, 600) };
     return m;
   });
@@ -493,6 +499,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           const out = await execute(req.userId, call.name, call.args, { provider, key, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
           if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
           if (out.chart) send({ type: 'chart', chart: out.chart });
+          if (out.sources?.length) send({ type: 'sources', sources: out.sources });
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });
@@ -565,6 +572,7 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
       try {
         const out = await execute(req.userId, act.name, act.args, ctx);
         if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
+        if (out.sources?.length) send({ type: 'sources', sources: out.sources });
         send({ type: 'tool_end', tool: act.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
         executed.push({ tool: act.name, label: tool?.label || act.name, summary: out.summary, ok: true });
         content = out.data;

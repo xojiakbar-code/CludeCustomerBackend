@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const { supabase } = require('../config/supabase');
 const { safeWrite, safeAttendanceInsert, safeAttendanceUpdate, attStatusField, attStatusOf, attTypeOf } = require('../utils/safeWrite');
 const { buildPaymentScheduleFields, applyPaymentToOldestDebts, getDebtsSummaryMap } = require('./debtService');
+const { webSearch, fetchPage } = require('./webSearch');
 
 const pick = (o, ...n) => { for (const k of n) if (o && o[k] !== undefined && o[k] !== null) return o[k]; return undefined; };
 const rowId = r => pick(r, 'id', '_id');
@@ -109,6 +110,8 @@ const TOOLS = [
   { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }) },
   { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
   { name: 'make_chart', icon: 'chart-pie', label: 'Grafik chizayapman', source: 'Grafik', description: "Chatda grafik chizish: line=chiziqli (trend), bar=ustunli (taqqoslash), pie/donut=doiraviy (ulush %). labels: nomlar/yillar, series: [{name,data:[sonlar]}], bitta qator bo'lsa data:[sonlar]. CRM raqamlarini avval o'qish vositasidan ol, to'qima.", schema: S({ type: { type: 'string', enum: ['line', 'bar', 'pie', 'donut'] }, title: str('Grafik sarlavhasi'), labels: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'number' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } }, unit: str("Birlik: so'm, %, mlrd, ta") }) },
+  { name: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Internet (DuckDuckGo / Bing / Wikipedia)', description: "Internetdan real vaqt qidiruv: fakt, kompaniya/mahsulot egasi, narx, limit, statistika, yangilik — javobdan OLDIN chaqir. Natijalar [1][2] raqamli manbalar bilan keladi, javobda shu raqamlar bilan iqtibos qil.", schema: S({ query: str('Qidiruv so\'rovi (aniq, kerak bo\'lsa inglizcha kalit so\'zlar bilan)'), count: num('Natijalar soni (default 8)') }) },
+  { name: 'fetch_page', icon: 'file-text', label: 'Sahifani ochib o\'qiyapman', source: 'Internet sahifasi', description: "web_search natijasidagi sahifani ochib matnini olish (snippet yetarli bo'lmasa, masalan narx/limit jadvali).", schema: S({ url: str('Sahifa URL (qidiruv natijasidan)') }) },
 ];
 const toolByName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
 const TABLES = { student: 'students', teacher: 'teachers', staff: 'staff', group: 'groups', subject: 'subjects', payment: 'payments' };
@@ -170,7 +173,8 @@ function normalizeToolArgs(name, args) {
   alias('title', 'name', 'sarlavha');
   alias('message', 'text', 'matn', 'description');
   alias('prompt', 'query', 'text', 'description');
-  if (name === 'search_image') alias('query', 'prompt', 'text');
+  if (name === 'search_image' || name === 'web_search') alias('query', 'prompt', 'text', 'q');
+  if (name === 'fetch_page') alias('url', 'link', 'href', 'page');
   if ((name === 'get_profile' || name === 'edit_record' || name === 'delete_record') && !a.kind) a.kind = 'student';
   if (name === 'mark_attendance') { if (!a.kind) a.kind = 'student'; if (!a.status) a.status = 'present'; }
   if (name === 'add_payment' && !a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income';
@@ -370,6 +374,19 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       if (!chart.series.length || !chart.labels.length) throw new Error('Grafik uchun ma\'lumot yetarli emas (labels va data/series kerak)');
       const typeUz = { line: 'chiziqli', bar: 'ustunli', pie: 'doiraviy', donut: 'halqa' }[chart.type];
       return { data: { chartShown: true, type: chart.type, title: chart.title, note: 'Grafik chatda ko\'rsatildi. Endi qisqa xulosa yoz, raqamlarni jadval qilib takrorlama.' }, summary: `Grafik chizildi: ${chart.title} (${typeUz}, ${chart.labels.length} ta nuqta)`, chart };
+    }
+    case 'web_search': {
+      const results = await webSearch(a.query, a.count || 8, null, ctx.onProgress);
+      if (!results.length) throw new Error(`"${a.query}" bo'yicha internetda natija topilmadi. Boshqa so'zlar bilan qayta qidirib ko'r yoki bilmasligingni ayt — to'qima.`);
+      return {
+        data: { query: a.query, results, note: 'Javobni SHU natijalardan yoz. Har fakt yoniga manba raqamini [1] [2] qilib qo\'y. Snippet yetarli bo\'lmasa fetch_page bilan eng mos sahifani och. Manbalar kartasi chatda avtomatik chiqadi, URL ro\'yxatini matnda takrorlama.' },
+        summary: `${results.length} ta manba topildi: ${[...new Set(results.map(r => r.domain))].slice(0, 4).join(', ')}`,
+        sources: results
+      };
+    }
+    case 'fetch_page': {
+      const page = await fetchPage(a.url);
+      return { data: { ...page, note: 'Shu matndan javob yoz va manba raqamini iqtibos qil.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
     }
     default: throw new Error('Noma\'lum vosita: ' + name);
   }
