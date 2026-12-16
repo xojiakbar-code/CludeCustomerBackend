@@ -10,6 +10,8 @@ router.use('/', require('./public'));
 router.use('/api/auth', require('./auth'));
 router.use('/api/auth', require('./sessions'));      // ⚠ sessions ham /api/auth ostida
 router.use('/api/dashboard', require('./dashboard'));
+router.use('/api/admin/customers', require('./admin-customers'));
+router.use('/api/admin-customers', require('./admin-customers'));
 
 // Entity routes
 router.use('/api/teachers', require('./teachers'));

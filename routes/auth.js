@@ -15,6 +15,7 @@ const { formatDateTime } = require('../utils/timeHelpers');
 const { authLimiter, uploadLimiter } = require('../config/rateLimiters');
 const { processAndUploadAvatar } = require('../utils/avatarUpload');
 const { deleteFromR2, extractKeyFromUrl, isR2Configured } = require('../config/r2');
+const { adminNameOf, adminNamePayload, adminNameAliases, adminNameNeedsSync } = require('../utils/adminName');
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -35,14 +36,22 @@ async function getUserById(userId) {
     const { data } = await supabase.from('admincustomers').select('*').eq('id', String(userId)).maybeSingle();
     return data || null;
 }
+// Ism aliaslari (fullname/name/full_name) farq qilsa sinxronlash —
+// Admin Main 'name' ni o'qiydi, CludeCRM 'fullname' ga yozadi.
+async function syncAdminName(user) {
+    try {
+        if (adminNameNeedsSync(user)) {
+            await safeWrite({ table: 'admincustomers', op: 'update', id: String(rowId(user)), payload: adminNamePayload(adminNameOf(user)) });
+        }
+    } catch (e) { console.warn('Ism sinxronlash:', e.message); }
+}
 function outUser(user) {
     if (!user) return null;
     const sub = pick(user, 'subscription') || {};
     return {
         id: String(rowId(user)),
         _id: String(rowId(user)),
-        fullName: pick(user, 'fullname', 'fullName') || '',
-        fullname: pick(user, 'fullname', 'fullName') || '',
+        ...adminNameAliases(user),
         email: user.email,
         phone: user.phone || '',
         role: user.role,
@@ -118,11 +127,12 @@ router.post('/login', authLimiter, async (req, res) => {
         }
 
         const token = jwt.sign(
-            { id: String(rowId(user)), email: user.email, fullName: pick(user, 'fullname', 'fullName'), role: user.role },
+            { id: String(rowId(user)), email: user.email, fullName: adminNameOf(user), role: user.role },
             process.env.JWT_SECRET,
             { expiresIn: '30d' }
         );
 
+        await syncAdminName(user);
         const clean = outUser(user);
 
         res.json({
@@ -148,6 +158,7 @@ router.post('/login', authLimiter, async (req, res) => {
 // GET /api/auth/me
 // ─────────────────────────────────────────────────────────────
 router.get('/me', authAdminCustomer, async (req, res) => {
+    await syncAdminName(req.user);
     res.json({ success: true, user: outUser(req.user) });
 });
 
@@ -156,7 +167,8 @@ router.get('/me', authAdminCustomer, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.put('/profile', authAdminCustomer, async (req, res) => {
     try {
-        const { fullName, phone, language, theme, brandName } = req.body;
+        const { phone, language, theme, brandName } = req.body;
+        const fullName = pick(req.body, 'fullName', 'fullname', 'name', 'full_name');
         // Markaz nomi har xil nom bilan kelishi mumkin — hammasi schoolname ga
         const schoolName = pick(req.body, 'schoolName', 'schoolname', 'centerName', 'organizationName', 'companyName');
         const userId = req.userId;
@@ -166,7 +178,7 @@ router.put('/profile', authAdminCustomer, async (req, res) => {
         // bo'shga, language/theme standartga qaytib ketardi (markaz nomi
         // shu sabab yo'qolgan).
         const updateData = { updatedat: new Date().toISOString() };
-        if (fullName !== undefined) updateData.fullname = String(fullName).trim();
+        if (fullName !== undefined) Object.assign(updateData, adminNamePayload(fullName));
         if (phone !== undefined) updateData.phone = phone || '';
         if (schoolName !== undefined) updateData.schoolname = String(schoolName).trim();
         if (language !== undefined) updateData.language = language || 'uz';
@@ -183,7 +195,6 @@ router.put('/profile', authAdminCustomer, async (req, res) => {
             aliases: {
                 schoolname: ['centername', 'organizationname', 'companyname', 'school_name', 'center_name'],
                 brandname: ['brand_name'],
-                fullname: ['full_name', 'name'],
                 updatedat: ['updated_at']
             }
         });
