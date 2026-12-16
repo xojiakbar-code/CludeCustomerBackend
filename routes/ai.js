@@ -253,6 +253,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
+- Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM hisoboti (oylik daromad, to'lov usullari ulushi, guruhlar to'lishi, davomat foizi, qarzdorlik) bo'lsa avval o'qish vositasidan HAQIQIY raqamlarni ol, keyin o'shalarni grafik qil — CRM raqamini hech qachon to'qima. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
 // ── Token dietasi: ixcham sxema + vazifaga mos vosita to'plami ──
@@ -287,6 +288,7 @@ function selectTools(messages) {
   // Salomlashish / oddiy suhbat — vositasiz javob (thinking/reja chiqmaydi)
   if (/^(salom|assalom|assalomu alaykum|hello|hi|hey|rahmat|tashakkur|yaxshimisiz|qandaysiz|sen kimsan|kimsan|isming nima|nima qila olasan|nimalar qila olasan|yaxshi|ok|tushundim|ha|yo'q)[\s!?.]*$/.test(t)) return [];
   const image = /rasm|surat|image|generatsiya|generate|chizib|chiz /.test(t);
+  const chart = /grafik|diagramma|chart|statistika|ulush|trend|o'sish|osish|taqqosla|kesim|dinamika|doiraviy|ustunli|chiziqli/.test(t);
   // Yozish niyati: aniq fe'llar + kundalik buyruq shakllari ("dars ber", "guruh och", "qo'y", "tuz", "bajar")
   const writeVerb = /qo'sh|qosh|yoz|belgila|o'chir|ochir|tahrir|yangila|fake|yarat|kirit|to'la|tola|davom ettir|saqla|joyla|o'zgartir|almashtir|ko'chir/.test(t);
   // "topib ber / ko'rsatib ber / ro'yxatini ber" — o'qish, yozish emas
@@ -296,7 +298,13 @@ function selectTools(messages) {
   const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
   const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars/.test(t);
   let names;
-  if (image && !write && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['plan', 'search_image', 'generate_image'];
+  if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
+    // Grafik: CRM mavzusi bo'lsa o'qish vositalari ham (haqiqiy raqam), umumiy statistika bo'lsa faqat make_chart
+    const crmTopic = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t);
+    names = crmTopic ? ['plan', ...READ_TOOLS, 'make_chart'] : ['plan', 'make_chart'];
+    if (image) names.push('search_image', 'generate_image');
+  }
+  else if (image && !write && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['plan', 'search_image', 'generate_image'];
   else if (write) {
     // Aniq aytilgan amallar bo'lsa faqat o'sha vositalar (token tejash)
     const specific = [];
@@ -321,7 +329,8 @@ function selectTools(messages) {
     if (/holat|umumiy|dashboard/.test(t)) names.push('dashboard_summary');
     if (/profil/.test(t)) names.push('get_profile');
     if (image) names.push('search_image', 'generate_image');
-  } else if (read) { names = ['plan', ...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); }
+    if (chart) names.push('make_chart');
+  } else if (read) { names = ['plan', ...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); if (chart) names.push('make_chart'); }
   else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
   const set = new Set(names);
   return TOOLS.filter(x => set.has(x.name)).map(compactTool);
@@ -483,6 +492,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         try {
           const out = await execute(req.userId, call.name, call.args, { provider, key, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
           if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
+          if (out.chart) send({ type: 'chart', chart: out.chart });
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });

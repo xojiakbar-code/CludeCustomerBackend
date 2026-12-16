@@ -108,6 +108,7 @@ const TOOLS = [
   { name: 'delete_record', icon: 'trash-2', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
   { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }) },
   { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
+  { name: 'make_chart', icon: 'chart-pie', label: 'Grafik chizayapman', source: 'Grafik', description: "Chatda grafik chizish: line=chiziqli (trend), bar=ustunli (taqqoslash), pie/donut=doiraviy (ulush %). labels: nomlar/yillar, series: [{name,data:[sonlar]}], bitta qator bo'lsa data:[sonlar]. CRM raqamlarini avval o'qish vositasidan ol, to'qima.", schema: S({ type: { type: 'string', enum: ['line', 'bar', 'pie', 'donut'] }, title: str('Grafik sarlavhasi'), labels: { type: 'array', items: { type: 'string' } }, data: { type: 'array', items: { type: 'number' } }, series: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, data: { type: 'array', items: { type: 'number' } } } } }, unit: str("Birlik: so'm, %, mlrd, ta") }) },
 ];
 const toolByName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
 const TABLES = { student: 'students', teacher: 'teachers', staff: 'staff', group: 'groups', subject: 'subjects', payment: 'payments' };
@@ -124,6 +125,34 @@ function normalizePlanSteps(a = {}) {
     if (x && typeof x === 'object') return String(x.title || x.step || x.text || x.name || x.description || '').trim();
     return String(x || '').replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
   }).filter(Boolean).slice(0, 8);
+}
+// Grafik ma'lumotini tolerant normallashtirish: model shakli har xil bo'lishi mumkin
+function normalizeChart(a = {}) {
+  const typeMap = { line: 'line', chiziqli: 'line', trend: 'line', bar: 'bar', column: 'bar', ustunli: 'bar', pie: 'pie', doiraviy: 'pie', donut: 'donut', doughnut: 'donut', halqa: 'donut' };
+  const type = typeMap[String(a.type || a.chartType || a.kind || 'bar').toLowerCase()] || 'bar';
+  const toNums = arr => (Array.isArray(arr) ? arr : []).map(v => {
+    if (v && typeof v === 'object') v = v.value ?? v.y ?? v.amount ?? v.data;
+    const n = Number(String(v ?? '').replace(/\s/g, '').replace(',', '.').replace(/[^\d.-]/g, ''));
+    return isFinite(n) ? n : 0;
+  }).slice(0, 60);
+  let labels = a.labels || a.categories || a.x || a.names || [];
+  if (!Array.isArray(labels)) labels = [];
+  labels = labels.map(x => String((x && typeof x === 'object') ? (x.label ?? x.name ?? x.x ?? '') : x).slice(0, 40)).slice(0, 60);
+  let series = a.series || a.datasets || a.lines || null;
+  if (!Array.isArray(series) || !series.length) {
+    const data = toNums(a.data || a.values || a.y || a.amounts);
+    series = data.length ? [{ name: a.seriesName || a.name || '', data }] : [];
+  }
+  series = series.slice(0, 6).map((s, i) => {
+    if (Array.isArray(s)) return { name: '', data: toNums(s) };
+    return { name: String(s?.name || s?.label || '').slice(0, 60), data: toNums(s?.data || s?.values || s?.y) };
+  }).filter(s => s.data.length);
+  const n = Math.max(labels.length, ...series.map(s => s.data.length), 0);
+  if (!labels.length) labels = Array.from({ length: n }, (_, i) => String(i + 1));
+  labels = labels.slice(0, n);
+  series.forEach(s => { while (s.data.length < labels.length) s.data.push(0); s.data = s.data.slice(0, labels.length); });
+  if ((type === 'pie' || type === 'donut') && series.length) series = [series[0]];
+  return { type, title: String(a.title || a.name || 'Grafik').slice(0, 120), labels, series, unit: String(a.unit || '').slice(0, 20) };
 }
 function normalizeToolArgs(name, args) {
   const a = (args && typeof args === 'object' && !Array.isArray(args)) ? { ...args } : {};
@@ -336,6 +365,12 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       if (!images.length) throw new Error('Bu provayder rasm yasay olmaydi va qidiruvda ham topilmadi. Gemini kaliti ulasangiz generatsiya ishlaydi.');
       return { data: { generated: false, fallback: 'search', note: 'Provayder rasm yasay olmaydi, o\'rniga ochiq rasmlardan topib qo\'ydim deb ayt.' }, summary: 'Generatsiya yo\'q — qidiruvdan ' + images.length + ' ta rasm qo\'yildi', images };
     }
+    case 'make_chart': {
+      const chart = normalizeChart(a);
+      if (!chart.series.length || !chart.labels.length) throw new Error('Grafik uchun ma\'lumot yetarli emas (labels va data/series kerak)');
+      const typeUz = { line: 'chiziqli', bar: 'ustunli', pie: 'doiraviy', donut: 'halqa' }[chart.type];
+      return { data: { chartShown: true, type: chart.type, title: chart.title, note: 'Grafik chatda ko\'rsatildi. Endi qisqa xulosa yoz, raqamlarni jadval qilib takrorlama.' }, summary: `Grafik chizildi: ${chart.title} (${typeUz}, ${chart.labels.length} ta nuqta)`, chart };
+    }
     default: throw new Error('Noma\'lum vosita: ' + name);
   }
 }
@@ -505,4 +540,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
+module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
