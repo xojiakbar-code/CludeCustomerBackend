@@ -1,0 +1,155 @@
+// Luna chatlari: Supabase jadvallari (aichats/aimessages) bo'lsa o'sha yerda,
+// bo'lmasa admincustomers.telegramsettings.aiChats JSON ichida (baribir Supabase'da).
+// Tenant-scoped: har bir chat admincustomerid bilan bog'langan.
+const crypto = require('crypto');
+const { supabase } = require('../config/supabase');
+
+let tablesOk = null; // null=tekshirilmagan, true/false
+const missingTable = e => !!e && (/42P01|PGRST205|PGRST202|does not exist|Could not find the table/i.test(String(e.code || '') + ' ' + String(e.message || '')));
+
+async function probeTables() {
+  if (tablesOk !== null) return tablesOk;
+  const { error } = await supabase.from('aichats').select('id').limit(1);
+  tablesOk = !error;
+  if (error && !missingTable(error)) tablesOk = false;
+  return tablesOk;
+}
+
+// ── JSON fallback (telegramsettings.aiChats) ──
+async function readJsonStore(userId) {
+  const { data } = await supabase.from('admincustomers').select('telegramsettings').eq('id', String(userId)).maybeSingle();
+  let s = (data && data.telegramsettings) || {};
+  if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
+  const store = (s.aiChats && Array.isArray(s.aiChats.chats)) ? s.aiChats : { chats: [] };
+  return { settings: s, store };
+}
+async function writeJsonStore(userId, store) {
+  const { settings } = await readJsonStore(userId);
+  // JSON o'sib ketmasligi uchun: 30 chat, har birida 80 xabar
+  store.chats = store.chats.slice(0, 30).map(c => ({ ...c, display: (c.display || []).slice(-80), messages: (c.messages || []).slice(-40) }));
+  const next = { ...settings, aiChats: store };
+  const { error } = await supabase.from('admincustomers').update({ telegramsettings: next }).eq('id', String(userId));
+  if (error) throw new Error(error.message);
+}
+
+const nowIso = () => new Date().toISOString();
+const titleOf = (display, fallback) => {
+  const first = (display || []).find(m => m.role === 'user' && m.text);
+  return String(fallback || (first && first.text) || 'Yangi chat').slice(0, 80);
+};
+
+async function listChats(userId) {
+  if (await probeTables()) {
+    const { data, error } = await supabase.from('aichats').select('id,title,createdat,updatedat')
+      .eq('admincustomerid', String(userId)).order('updatedat', { ascending: false }).limit(50);
+    if (!error) return { storage: 'supabase-tables', chats: (data || []).map(c => ({ id: c.id, title: c.title, createdAt: c.createdat, updatedAt: c.updatedat })) };
+    tablesOk = false;
+  }
+  const { store } = await readJsonStore(userId);
+  return { storage: 'supabase-json', chats: store.chats.map(c => ({ id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt })).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))) };
+}
+
+async function getChat(userId, chatId) {
+  if (await probeTables()) {
+    const { data: chat, error } = await supabase.from('aichats').select('*').eq('id', chatId).eq('admincustomerid', String(userId)).maybeSingle();
+    if (!error && chat) {
+      const { data: msgs } = await supabase.from('aimessages').select('*').eq('chatid', chatId).eq('admincustomerid', String(userId)).order('createdat', { ascending: true });
+      const display = [], messages = [];
+      for (const m of (msgs || []).slice().sort((a, b) => ((a.content?.ord ?? 0) - (b.content?.ord ?? 0)))) {
+        const c = (m.content && typeof m.content === 'object') ? m.content : {};
+        if (c.display) display.push(c.display);
+        if (c.backend) messages.push(c.backend);
+      }
+      return { id: chat.id, title: chat.title, createdAt: chat.createdat, updatedAt: chat.updatedat, display, messages };
+    }
+    if (error) tablesOk = false;
+    else return null;
+  }
+  const { store } = await readJsonStore(userId);
+  return store.chats.find(c => c.id === chatId) || null;
+}
+
+// Butun chatni saqlash (frontend har turn oxirida sinxronlaydi). id bo'lmasa yangi yaratiladi.
+async function saveChat(userId, { id, title, display, messages }) {
+  display = Array.isArray(display) ? display.slice(-80) : [];
+  messages = Array.isArray(messages) ? messages.slice(-40).map(m => {
+    const out = { ...m };
+    delete out.images; // rasm data'lari R2 URL sifatida display'da saqlanadi
+    return out;
+  }) : [];
+  const chatTitle = titleOf(display, title);
+  if (await probeTables()) {
+    try {
+      let chatId = id;
+      if (chatId) {
+        const { data: existing } = await supabase.from('aichats').select('id').eq('id', chatId).eq('admincustomerid', String(userId)).maybeSingle();
+        if (!existing) chatId = null;
+      }
+      if (!chatId) {
+        const { data, error } = await supabase.from('aichats')
+          .insert({ admincustomerid: String(userId), title: chatTitle }).select('id,createdat').single();
+        if (error) throw error;
+        chatId = data.id;
+      } else {
+        await supabase.from('aichats').update({ title: chatTitle, updatedat: nowIso() }).eq('id', chatId).eq('admincustomerid', String(userId));
+      }
+      await supabase.from('aimessages').delete().eq('chatid', chatId).eq('admincustomerid', String(userId));
+      const rows = [];
+      const max = Math.max(display.length, messages.length);
+      // display va backend xabarlar alohida saqlanadi (tartib saqlanishi uchun ketma-ket)
+      display.forEach((d, i) => rows.push({ chatid: chatId, admincustomerid: String(userId), role: d.role || 'assistant', content: { display: d, ord: i * 2 }, steps: d.steps || null, attachments: d.attachments || d.images || null }));
+      messages.forEach((m, i) => rows.push({ chatid: chatId, admincustomerid: String(userId), role: m.role || 'user', content: { backend: m, ord: i * 2 + 1 } }));
+      if (rows.length) {
+        const { error } = await supabase.from('aimessages').insert(rows);
+        if (error) throw error;
+      }
+      return { id: chatId, title: chatTitle, storage: 'supabase-tables' };
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      tablesOk = false; // jadval yo'q — JSON ga o'tamiz
+    }
+  }
+  const { store } = await readJsonStore(userId);
+  let chat = id ? store.chats.find(c => c.id === id) : null;
+  if (!chat) {
+    chat = { id: crypto.randomUUID(), createdAt: nowIso() };
+    store.chats.unshift(chat);
+  }
+  chat.title = chatTitle; chat.display = display; chat.messages = messages; chat.updatedAt = nowIso();
+  store.chats.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  await writeJsonStore(userId, store);
+  return { id: chat.id, title: chatTitle, storage: 'supabase-json' };
+}
+
+async function renameChat(userId, chatId, title) {
+  title = String(title || '').slice(0, 80) || 'Chat';
+  if (await probeTables()) {
+    const { error } = await supabase.from('aichats').update({ title, updatedat: nowIso() }).eq('id', chatId).eq('admincustomerid', String(userId));
+    if (!error) return true;
+    tablesOk = false;
+  }
+  const { store } = await readJsonStore(userId);
+  const chat = store.chats.find(c => c.id === chatId);
+  if (!chat) return false;
+  chat.title = title; chat.updatedAt = nowIso();
+  await writeJsonStore(userId, store);
+  return true;
+}
+
+async function deleteChat(userId, chatId) {
+  if (await probeTables()) {
+    await supabase.from('aimessages').delete().eq('chatid', chatId).eq('admincustomerid', String(userId));
+    const { error } = await supabase.from('aichats').delete().eq('id', chatId).eq('admincustomerid', String(userId));
+    if (!error) return true;
+    tablesOk = false;
+  }
+  const { store } = await readJsonStore(userId);
+  const before = store.chats.length;
+  store.chats = store.chats.filter(c => c.id !== chatId);
+  if (store.chats.length === before) return false;
+  await writeJsonStore(userId, store);
+  return true;
+}
+
+module.exports = { listChats, getChat, saveChat, renameChat, deleteChat, _test: { missingTable, titleOf } };

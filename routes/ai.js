@@ -9,6 +9,8 @@ const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
+const aiChats = require('../services/aiChats');
+const { uploadToR2, isR2Configured } = require('../config/r2');
 
 const chatLimiter = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Juda ko'p so'rov. Biroz kuting." } });
 
@@ -75,6 +77,92 @@ router.delete('/settings', authAdminCustomer, async (req, res) => {
   catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
+// Saqlangan kalitni ko'rsatish (ko'z tugmasi) — faqat egasiga, autentifikatsiya bilan
+router.post('/settings/reveal', authAdminCustomer, chatLimiter, async (req, res) => {
+  try {
+    const { s } = await getSettings(req.userId);
+    const ai = aiOf(s);
+    if (!ai?.keyEnc) return res.status(404).json({ success: false, message: 'Kalit saqlanmagan' });
+    const key = decryptToken(ai.keyEnc);
+    if (!key) return res.status(500).json({ success: false, message: 'Kalitni ochib bo\'lmadi' });
+    res.json({ success: true, provider: ai.provider, model: normalizeModel(ai.provider, ai.model), apiKey: key, keyMasked: maskToken(key) });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// ── Luna chatlari (Supabase) ──
+router.get('/chats', authAdminCustomer, async (req, res) => {
+  try { const r = await aiChats.listChats(req.userId); res.json({ success: true, ...r }); }
+  catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+router.get('/chats/:id', authAdminCustomer, async (req, res) => {
+  try {
+    const chat = await aiChats.getChat(req.userId, req.params.id);
+    if (!chat) return res.status(404).json({ success: false, message: 'Chat topilmadi' });
+    res.json({ success: true, chat });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+router.put('/chats', authAdminCustomer, async (req, res) => {
+  try {
+    const r = await aiChats.saveChat(req.userId, { id: req.body?.id || null, title: req.body?.title, display: req.body?.display, messages: req.body?.messages });
+    res.json({ success: true, ...r });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+router.patch('/chats/:id', authAdminCustomer, async (req, res) => {
+  try { res.json({ success: await aiChats.renameChat(req.userId, req.params.id, req.body?.title) }); }
+  catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+router.delete('/chats/:id', authAdminCustomer, async (req, res) => {
+  try { res.json({ success: await aiChats.deleteChat(req.userId, req.params.id) }); }
+  catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// ── Fayl/rasm yuklash -> Cloudflare R2 ──
+const UPLOAD_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf', 'text/plain': 'txt', 'text/csv': 'csv', 'application/msword': 'doc', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.ms-excel': 'xls', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx' };
+async function uploadBufferToR2(userId, buffer, mime, name) {
+  const ext = UPLOAD_TYPES[mime] || 'bin';
+  const safe = String(name || 'fayl').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(-60).replace(/\.[a-z0-9]+$/i, '');
+  const key = `luna/${userId}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safe}.${ext}`;
+  return uploadToR2(buffer, key, mime);
+}
+router.post('/upload', authAdminCustomer, chatLimiter, async (req, res) => {
+  try {
+    if (!isR2Configured()) return res.status(503).json({ success: false, message: 'Cloudflare R2 ulanmagan' });
+    const mime = String(req.body?.mime || '');
+    if (!UPLOAD_TYPES[mime]) return res.status(400).json({ success: false, message: 'Bu fayl turi qo\'llanmaydi (rasm, PDF, TXT, CSV, DOC, XLS)' });
+    const data = String(req.body?.data || '');
+    if (!data || data.length > 11000000) return res.status(400).json({ success: false, message: 'Fayl juda katta (maks 8 MB)' });
+    const buffer = Buffer.from(data, 'base64');
+    if (buffer.length > 8 * 1024 * 1024) return res.status(400).json({ success: false, message: 'Fayl juda katta (maks 8 MB)' });
+    const url = await uploadBufferToR2(req.userId, buffer, mime, req.body?.name);
+    res.json({ success: true, url, name: String(req.body?.name || 'fayl').slice(0, 120), mime, size: buffer.length });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+// Chatdagi rasmlarni R2 ga ko'chirish (generatsiya data: yoki qidiruv URL) — bo'lmasa aslini qoldiramiz
+async function persistImages(userId, images) {
+  if (!images?.length || !isR2Configured()) return images;
+  const out = [];
+  for (const im of images) {
+    try {
+      let buffer = null, mime = 'image/jpeg';
+      const url = String(im.url || '');
+      if (url.startsWith('data:image/')) {
+        const m = url.match(/^data:(image\/[a-z]+);base64,(.*)$/s);
+        if (m) { mime = m[1]; buffer = Buffer.from(m[2], 'base64'); }
+      } else if (/^https:\/\//.test(url)) {
+        const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (r.ok) { mime = (r.headers.get('content-type') || 'image/jpeg').split(';')[0]; if (UPLOAD_TYPES[mime]) buffer = Buffer.from(await r.arrayBuffer()); }
+      }
+      if (buffer && buffer.length <= 8 * 1024 * 1024) {
+        const r2url = await uploadBufferToR2(userId, buffer, mime, im.title || 'rasm');
+        out.push({ ...im, url: r2url, thumb: r2url, stored: 'cloudflare-r2' });
+        continue;
+      }
+    } catch (e) { /* asl URL qoladi */ }
+    out.push(im);
+  }
+  return out;
+}
+
 // ── Tasdiqlash imzosi (stateless HMAC) ──
 function hmacSecret() { return process.env.JWT_SECRET || process.env.TOKEN_ENCRYPTION_KEY || 'clude-ai'; }
 function signAction(userId, name, args) {
@@ -93,11 +181,12 @@ function verifyAction(userId, token) {
   return data;
 }
 
-const SYSTEM = `Sen CludeCRM AI agentsan (o'quv markazi: o'quvchi, o'qituvchi, xodim, guruh, fan, to'lov, davomat, hisobot).
-- Yangi vazifada "plan"ni birinchi vosita(lar) bilan BIR javobda chaqir (alohida raund qilma), reja 2-5 qadam.
+const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o'quvchi, o'qituvchi, xodim, guruh, fan, to'lov, davomat, hisobot). Isming so'ralsa "Men Luna" deb javob ber.
+- Salomlashish va oddiy savollarga vositasiz, rejasiz, to'g'ridan-to'g'ri qisqa javob ber.
+- Vazifa (qidirish, hisoblash, yozish) bo'lsa "plan"ni birinchi vosita(lar) bilan BIR javobda chaqir (alohida raund qilma), reja 2-5 qadam.
 - Bir nechta yozish amali bo'lsa hammasini bitta javobda chaqir — tasdiq bitta kartada so'raladi.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
-- Javob foydalanuvchi tilida (o'zbekcha), qisqa, markdown ro'yxat/jadval mumkin, summa "300 000 so'm", emoji ishlatma.
+- Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 Bugun (Toshkent): ${new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10)}.`;
 
@@ -117,10 +206,12 @@ const READ_TOOLS = ['dashboard_summary', ...SEARCH_TOOLS, 'get_profile', 'list_p
 const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'mark_attendance', 'add_notification', 'delete_record'];
 function selectTools(messages) {
   const lastUser = [...messages].reverse().find(m => m.role === 'user');
-  const t = String(lastUser?.content || '').toLowerCase();
+  const t = String(lastUser?.content || '').toLowerCase().trim();
+  // Salomlashish / oddiy suhbat — vositasiz javob (thinking/reja chiqmaydi)
+  if (/^(salom|assalom|assalomu alaykum|hello|hi|hey|rahmat|tashakkur|yaxshimisiz|qandaysiz|sen kimsan|kimsan|isming nima|nima qila olasan|nimalar qila olasan|yaxshi|ok|tushundim|ha|yo'q)[\s!?.]*$/.test(t)) return [];
   const image = /rasm|surat|image|generatsiya|generate|chizib|chiz /.test(t);
   const write = /qo'sh|qosh|yoz|belgila|o'chir|ochir|tahrir|yangila|fake|yarat|ochib|kirit|to'la|tola|davom ettir/.test(t);
-  const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|kim/.test(t);
+  const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha/.test(t);
   let names;
   if (image && !write && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['plan', 'search_image', 'generate_image'];
   else if (write) {
@@ -141,7 +232,7 @@ function selectTools(messages) {
     if (/hisobot|daromad/.test(t)) names.push('reports_summary');
     if (image) names.push('search_image', 'generate_image');
   } else if (read) { names = ['plan', ...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); }
-  else names = TOOLS.map(x => x.name);
+  else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
   const set = new Set(names);
   return TOOLS.filter(x => set.has(x.name)).map(compactTool);
 }
@@ -223,7 +314,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     const tools = selectTools(messages);
 
     for (let iter = 0; iter < 8; iter++) {
-      send({ type: 'thinking', label: iter === 0 ? 'Reja tuzayapman...' : 'Davom etyapman...' });
+      if (tools.length) send({ type: 'thinking', label: iter === 0 ? 'Reja tuzayapman...' : 'Davom etyapman...' });
       const { r } = await callWithRetry({ provider, model, key, messages: trimMessages(messages), tools, send });
       if (!r.toolCalls.length) {
         const text = stripEmoji(r.text || 'Tayyor.');
@@ -248,7 +339,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'sparkles', label: tool.label, source: tool.source, args: call.args });
         try {
           const out = await execute(req.userId, call.name, call.args, { provider, key });
-          if (out.images?.length) send({ type: 'images', images: out.images });
+          if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });
@@ -315,7 +406,7 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
     if (req.body?.approved) {
       try {
         const out = await execute(req.userId, act.name, act.args, ctx);
-        if (out.images?.length) send({ type: 'images', images: out.images });
+        if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
         send({ type: 'tool_end', tool: act.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
         executed.push({ tool: act.name, label: tool?.label || act.name, summary: out.summary, ok: true });
         content = out.data;
