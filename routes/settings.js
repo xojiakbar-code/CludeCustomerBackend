@@ -670,4 +670,62 @@ router.delete('/telegram/users/:id', authAdminCustomer, async (req, res) => {
     }
 });
 
+// ============================================================
+// XARITA: o'quv markaz joylashuvi + radius + o'qituvchi yo'llari keshi
+// telegramsettings.mapCenter = { lat, lng, radius, address, routes }
+// routes: { [teacherId]: { fromLat, fromLng, toLat, toLng, distance,
+//           duration, geometry: [[lat,lng],...], fallback } }
+// ============================================================
+router.get('/map-center', authAdminCustomer, async (req, res) => {
+    try {
+        const { admin, s } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+        res.json({ success: true, mapCenter: s.mapCenter || null });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
+router.put('/map-center', authAdminCustomer, async (req, res) => {
+    try {
+        const body = req.body || {};
+        const lat = parseFloat(body.lat), lng = parseFloat(body.lng);
+        const radius = Math.round(parseFloat(body.radius));
+        if (isNaN(lat) || lat < -90 || lat > 90 || isNaN(lng) || lng < -180 || lng > 180) {
+            return res.status(400).json({ success: false, message: 'Koordinata xato!' });
+        }
+        if (isNaN(radius) || radius < 10 || radius > 50000) {
+            return res.status(400).json({ success: false, message: 'Radius 10-50000 metr!' });
+        }
+        const { admin, s } = await getAdminSettings(req.userId);
+        if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi!' });
+        // Yo'llar keshini cheklaymiz: geometry nuqtalari va umumiy hajm
+        let routes = {};
+        if (body.routes && typeof body.routes === 'object' && !Array.isArray(body.routes)) {
+            for (const [tid, r] of Object.entries(body.routes).slice(0, 200)) {
+                if (!r || !Array.isArray(r.geometry)) continue;
+                routes[String(tid).slice(0, 64)] = {
+                    fromLat: parseFloat(r.fromLat), fromLng: parseFloat(r.fromLng),
+                    toLat: parseFloat(r.toLat), toLng: parseFloat(r.toLng),
+                    distance: parseFloat(r.distance) || 0,
+                    duration: parseFloat(r.duration) || 0,
+                    fallback: !!r.fallback,
+                    geometry: r.geometry.slice(0, 2000).map(p => [parseFloat(p[0]), parseFloat(p[1])])
+                        .filter(p => isFinite(p[0]) && isFinite(p[1]))
+                };
+            }
+        }
+        const mapCenter = {
+            lat, lng, radius,
+            address: String(body.address || '').slice(0, 300),
+            routes,
+            updatedat: new Date().toISOString()
+        };
+        await saveMainSettings(req.userId, s, { mapCenter });
+        res.json({ success: true, message: 'Xarita saqlandi!', mapCenter });
+    } catch (error) {
+        res.status(500).json({ success: false, message: 'Server xatosi: ' + error.message });
+    }
+});
+
 module.exports = router;
