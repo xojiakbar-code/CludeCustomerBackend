@@ -5,24 +5,37 @@ const crypto = require('crypto');
 const MAX_ATTEMPTS = 3;
 const BLOCK_MS = 15 * 60 * 1000;
 
-function clientIp(req) {
-    const h = (req && req.headers) || {};
-    const cands = [];
-    [h['cf-connecting-ip'], h['true-client-ip'], h['x-real-ip']].forEach(v => { if (v) cands.push(String(v).split(',')[0].trim()); });
-    if (h['x-forwarded-for']) String(h['x-forwarded-for']).split(',').forEach(v => cands.push(v.trim()));
-    if (req && req.ip) cands.push(String(req.ip).trim());
-    const clean = cands.map(ip => ip.startsWith('::ffff:') ? ip.slice(7) : ip).filter(Boolean);
-    const priv = ip => /^(10\.|127\.|192\.168\.|169\.254\.|::1$)/.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip);
-    return clean.find(ip => /^\d+\.\d+\.\d+\.\d+$/.test(ip) && !priv(ip)) || clean.find(ip => !priv(ip)) || clean[0] || 'unknown';
+function normIp(ip) {
+    ip = String(ip || '').trim().toLowerCase().replace(/^::ffff:/, '').replace(/%.*$/, '');
+    if (ip.includes(':')) { // IPv6 -> /64 prefix (bir tarmoq = bitta kalit)
+        let [head, tail] = ip.split('::');
+        let parts = head ? head.split(':') : [];
+        if (tail !== undefined) { const t = tail ? tail.split(':') : []; while (parts.length + t.length < 8) parts.push('0'); parts = parts.concat(t); }
+        return parts.slice(0, 4).map(x => parseInt(x || '0', 16).toString(16)).join(':') + '::/64';
+    }
+    return ip;
 }
+function ipCandidates(req) {
+    const h = (req && req.headers) || {};
+    const out = [];
+    const push = v => { if (v) String(v).split(',').forEach(x => { x = x.trim(); if (x && !out.includes(x)) out.push(x); }); };
+    // Ishonchli tartib: cf/true-client = haqiqiy mijoz, xff[0] = birinchi mijoz
+    push(h['cf-connecting-ip']); push(h['true-client-ip']);
+    if (h['x-forwarded-for']) push(String(h['x-forwarded-for']).split(',')[0]);
+    push(h['x-real-ip']); if (req && req.ip) push(req.ip);
+    const priv = ip => /^(10\.|127\.|192\.168\.|169\.254\.|::1$|fe80:)/.test(ip) || /^172\.(1[6-9]|2\d|3[01])\./.test(ip);
+    const pub = out.filter(ip => !priv(ip.replace(/^::ffff:/, '')));
+    return (pub.length ? pub : out).slice(0, 3);
+}
+function clientIp(req) { return ipCandidates(req)[0] || 'unknown'; }
 function hash(s) { return crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 32); }
 function keysFor(req) {
-    const ip = clientIp(req);
+    // Har bir IP alohida kalit: brauzer almashsa ham IP kaliti bir xil -> blok ishlaydi.
+    // Qurilma kaliti UA ga bog'lanmaydi (UA har brauzerda har xil).
+    const keys = ipCandidates(req).map(ip => 'ip:' + hash(normIp(ip)));
     const dev = String((req.body && req.body.deviceId) || req.headers['x-device-id'] || '').slice(0, 128);
-    const ua = String(req.headers['user-agent'] || '');
-    const keys = ['ip:' + hash(ip)];
-    keys.push('dev:' + hash(dev ? dev + '|' + ua : ua + '|' + ip));
-    return keys;
+    if (dev) keys.push('dev:' + hash(dev));
+    return [...new Set(keys)];
 }
 function langOf(req) {
     const l = String((req.body && req.body.lang) || req.headers['accept-language'] || 'uz').toLowerCase();
@@ -38,8 +51,9 @@ function applyFailure(store, keys, now = Date.now()) {
     const s = { ...(store || {}) };
     let count = 0;
     keys.forEach(k => {
-        const cur = s[k] && s[k].blockedUntil > now ? s[k] : { count: (s[k] && now - (s[k].lastAt || 0) < BLOCK_MS ? s[k].count || 0 : 0) };
-        cur.count = (cur.count || 0) + 1; cur.lastAt = now;
+        if (s[k] && s[k].blockedUntil > now) { count = Math.max(count, MAX_ATTEMPTS); return; }
+        const cur = { count: (s[k] && now - (s[k].lastAt || 0) < BLOCK_MS ? Math.min(s[k].count || 0, MAX_ATTEMPTS) : 0) };
+        cur.count = Math.min(MAX_ATTEMPTS, cur.count + 1); cur.lastAt = now;
         if (cur.count >= MAX_ATTEMPTS) cur.blockedUntil = now + BLOCK_MS;
         s[k] = cur; count = Math.max(count, cur.count);
     });
@@ -97,4 +111,4 @@ function blockedResponse(req, info) {
     const min = Math.max(1, Math.ceil(info.retryAfterSeconds / 60));
     return { status: 429, body: { success: false, code: 'login_blocked', blocked: true, attemptsLeft: 0, retryAfterSeconds: info.retryAfterSeconds, message: MSG[langOf(req)].blocked(min) } };
 }
-module.exports = { MAX_ATTEMPTS, BLOCK_MS, clientIp, keysFor, applyFailure, blockedInfo, prune, checkBlocked, recordFailure, clearFailures, failResponse, blockedResponse };
+module.exports = { MAX_ATTEMPTS, BLOCK_MS, clientIp, ipCandidates, normIp, keysFor, applyFailure, blockedInfo, prune, checkBlocked, recordFailure, clearFailures, failResponse, blockedResponse };
