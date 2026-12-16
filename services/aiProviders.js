@@ -195,30 +195,46 @@ const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, prov
 // Rasm generatsiya: Gemini/OpenAI kaliti bo'lsa o'sha, aks holda (Groq/Claude,
 // kalit yo'q yoki xato) bepul Pollinations — kalitsiz, cheksiz.
 // Qaytgan data: URL routes/ai.js persistImages orqali R2 ga yuklanadi.
-async function generateImagePollinations(prompt, fetchImpl) {
-  const seed = Math.floor(Math.random() * 1000000);
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=1024&height=1024&seed=${seed}&nologo=true`;
+function pollinationsUrl(prompt, model, seed) {
+  const q = new URLSearchParams({ width: '1024', height: '1024', seed: String(seed), nologo: 'true', referrer: 'cludecrm' });
+  if (model) q.set('model', model);
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${q}`;
+}
+// Pollinations bepul limiti: 1 rasm / 45 soniya (tarmoq bo'yicha), 402 da
+// "Retry after Xs" keladi — o'sha vaqtni kutib, model almashtirib qayta urinamiz.
+async function generateImagePollinations(prompt, fetchImpl, onProgress) {
+  const models = ['flux', 'turbo', 'flux'];
   let lastErr = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt) await new Promise(r => setTimeout(r, 10000)); // bepul limit: 10s kutib qayta
+  for (let attempt = 0; attempt < models.length; attempt++) {
+    const url = pollinationsUrl(prompt, models[attempt], Math.floor(Math.random() * 1000000));
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 60000);
     try {
-      const res = await (fetchImpl || fetch)(url, { signal: ctrl.signal, redirect: 'follow' });
+      const res = await (fetchImpl || fetch)(url, { signal: ctrl.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 CludeCRM-Luna', Referer: 'https://cludecrm.pages.dev/' } });
       const mime = (res.headers.get('content-type') || '').split(';')[0].trim();
       const buffer = Buffer.from(await res.arrayBuffer());
       if (res.ok && /^image\/(jpeg|png|webp)$/.test(mime) && buffer.length > 3000 && buffer.length <= 8 * 1024 * 1024) {
         return { url: `data:${mime};base64,${buffer.toString('base64')}`, title: prompt.slice(0, 80), source: 'Pollinations' };
       }
-      lastErr = new Error(`Pollinations rasm bermadi (${res.status})`);
+      const bodyText = buffer.toString('utf8').slice(0, 500);
+      lastErr = new Error(`Pollinations rasm bermadi (${res.status}${/FREE_LIMIT|Free limit/i.test(bodyText) ? ', bepul limit' : ''})`);
       if (![402, 429, 502, 503].includes(res.status)) break;
+      if (attempt < models.length - 1) {
+        const m = bodyText.match(/retry after\s*(\d+)\s*s/i) || bodyText.match(/retryAfter"?\s*:\s*(\d+)/i);
+        const waitSec = Math.min(50, Math.max(5, (m ? parseInt(m[1], 10) : 15) + 2));
+        if (onProgress) onProgress({ label: `Pollinations limiti — ${waitSec} soniya kutib qayta urinyapman`, source: 'Pollinations' });
+        await new Promise(r => setTimeout(r, waitSec * 1000));
+      }
     } catch (e) {
       lastErr = e.name === 'AbortError' ? new Error('Pollinations 60 soniyada javob bermadi') : e;
+      if (attempt < models.length - 1) await new Promise(r => setTimeout(r, 5000));
     } finally { clearTimeout(timer); }
   }
-  throw lastErr || new Error('Pollinations rasm bermadi');
+  // Server ololmasa ham generatsiya kartasi chiqadi: brauzer to'g'ridan-to'g'ri
+  // yuklaydi (foydalanuvchi tarmog'i alohida limitda). Qidiruvga tushmaymiz.
+  return { url: pollinationsUrl(prompt, 'flux', Math.floor(Math.random() * 1000000)), title: prompt.slice(0, 80), source: 'Pollinations', direct: true, note: lastErr ? lastErr.message : '' };
 }
-async function generateImage({ provider, key: rawKey, prompt, fetchImpl }) {
+async function generateImage({ provider, key: rawKey, prompt, fetchImpl, onProgress }) {
   const key = cleanKey(rawKey);
   try {
   if (provider === 'gemini' && key) {
@@ -239,7 +255,7 @@ async function generateImage({ provider, key: rawKey, prompt, fetchImpl }) {
     return { url, title: prompt.slice(0, 80), source: 'OpenAI (generatsiya)' };
   }
   } catch (e) { /* kalitli provayder xato berdi — Pollinations ga tushamiz */ }
-  return generateImagePollinations(prompt, fetchImpl);
+  return generateImagePollinations(prompt, fetchImpl, onProgress);
 }
 const canGenerateImage = () => true; // Pollinations har doim zaxira
 async function callProvider(opts) {
@@ -291,4 +307,4 @@ async function listModels({ provider, key: rawKey, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
+module.exports = { pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };

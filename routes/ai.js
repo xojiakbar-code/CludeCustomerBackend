@@ -250,6 +250,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Vazifa (qidirish, hisoblash, yozish) bo'lsa "plan"ni birinchi vosita(lar) bilan BIR javobda chaqir (alohida raund qilma), reja 2-5 qadam.
 - Bir nechta yozish amali bo'lsa hammasini bitta javobda chaqir — tasdiq bitta kartada so'raladi.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
+- URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
 - Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
@@ -429,6 +430,15 @@ async function callWithRetry({ provider, model, key, messages, tools, send, slee
 }
 
 const stripEmoji = t => String(t || '').replace(/[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/  +/g, ' ');
+// Model to'qigan rasm/namuna havolalarni olib tashlaymiz (karta o'zi chiqadi)
+const stripFakeUrls = t => String(t || '')
+  .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+  .replace(/\[[^\]]*\]\(https?:\/\/[^)]*\.(?:jpg|jpeg|png|webp|gif)[^)]*\)/gi, '')
+  .replace(/^.*https?:\/\/\S*(?:searchengine\.com|example\.(?:com|org)|placeholder|12345)[^\n]*$/gim, '')
+  .replace(/^.*\(namuna URL[^\n]*$/gim, '')
+  .replace(/https?:\/\/\S+\.(?:jpg|jpeg|png|webp|gif)(?:\?\S*)?/gi, '')
+  .replace(/\n{3,}/g, '\n\n').trim();
+const cleanAnswer = t => stripFakeUrls(stripEmoji(t));
 // NDJSON stream yordamchisi
 function streamer(res) {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
@@ -473,7 +483,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         if ((r.truncated || unclosedFence) && continuations < 3 && partText) {
           continuations++;
           continuedText += partText;
-          send({ type: 'text', delta: stripEmoji(partText) });
+          send({ type: 'text', delta: cleanAnswer(partText) });
           send({ type: 'thinking', label: 'Davom ettiryapman...' });
           messages.push({ role: 'assistant', content: partText });
           messages.push({ role: 'user', content: "[Ichki ko'rsatma: javobing kesilib qoldi. Aynan to'xtagan joyingdan davom et, boshidan qayta yozma, kod blokini yopishni unutma.]" });
@@ -500,8 +510,8 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
             else if (messages[i].role === 'assistant' && !messages[i].toolCalls?.length) { messages.splice(i, 1); continuations--; }
           }
         }
-        const text = stripEmoji(rawText || 'Tayyor.');
-        const alreadySent = stripEmoji(continuedText);
+        const text = cleanAnswer(rawText || 'Tayyor.') || 'Tayyor.';
+        const alreadySent = cleanAnswer(continuedText);
         const rest = text.startsWith(alreadySent) ? text.slice(alreadySent.length) : text;
         for (let i = 0; i < rest.length; i += 40) { send({ type: 'text', delta: rest.slice(i, i + 40) }); await sleep(12); }
         messages.push({ role: 'assistant', content: text });
@@ -509,7 +519,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         return res.end();
       }
       messages.push({ role: 'assistant', content: r.text || '', toolCalls: r.toolCalls });
-      if (r.text) send({ type: 'text', delta: stripEmoji(r.text) });
+      if (r.text) send({ type: 'text', delta: cleanAnswer(r.text) });
       const writes = [];
       for (const call of r.toolCalls) {
         const tool = toolByName[call.name];

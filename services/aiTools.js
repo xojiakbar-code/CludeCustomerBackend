@@ -399,13 +399,10 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
     }
     case 'generate_image': {
       const { generateImage } = require('./aiProviders');
-      try {
-        const img = await generateImage({ provider: ctx.provider, key: ctx.key, prompt: a.prompt });
-        return { data: { generated: true, note: 'Rasm chatda ko\'rsatildi. Qisqa tasdiqla, URL yozma.' }, summary: 'Rasm yaratildi (' + img.source + ')', images: [img] };
-      } catch (e) { /* Pollinations ham ishlamadi — qidiruv zaxira */ }
-      const images = await searchImages(a.prompt, 3, null, ctx.onProgress);
-      if (!images.length) throw new Error('Rasm yaratib bo\'lmadi (Pollinations limiti) va qidiruvda ham topilmadi. Birozdan keyin qayta urining.');
-      return { data: { generated: false, fallback: 'search', note: 'Generatsiya hozir ishlamadi, o\'rniga ochiq rasmlardan topib qo\'ydim deb ayt.' }, summary: 'Generatsiya ishlamadi — qidiruvdan ' + images.length + ' ta rasm qo\'yildi', images };
+      const img = await generateImage({ provider: ctx.provider, key: ctx.key, prompt: a.prompt, onProgress: ctx.onProgress });
+      // Generatsiya so'ralganda HECH QACHON qidiruvga tushmaymiz: server ololmasa
+      // ham Pollinations to'g'ridan-to'g'ri havolasi karta bo'lib chiqadi.
+      return { data: { generated: true, note: 'Rasm chatda ko\'rsatildi. Qisqa tasdiqla, URL yozma, havola to\'qima.' }, summary: 'Rasm yaratildi (' + img.source + (img.direct ? ', to\'g\'ridan-to\'g\'ri yuklanadi' : '') + ')', images: [img] };
     }
     case 'make_chart': {
       const chart = normalizeChart(a);
