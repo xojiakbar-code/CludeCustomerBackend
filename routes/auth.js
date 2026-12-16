@@ -18,6 +18,7 @@ const { deleteFromR2, extractKeyFromUrl, isR2Configured } = require('../config/r
 const { adminNameOf, adminNamePayload, adminNameAliases, adminNameNeedsSync } = require('../utils/adminName');
 const crypto = require('crypto');
 const { recordSession } = require('../utils/deviceSessions');
+const lockout = require('../utils/loginLockout');
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -77,15 +78,18 @@ router.post('/login', authLimiter, async (req, res) => {
     try {
         const { email, password } = req.body;
         if (!email || !password) return res.status(400).json({ success: false, message: 'Email va parol majburiy!' });
+        const blk = await lockout.checkBlocked(supabase, req);
+        if (blk.blocked) { const r = lockout.blockedResponse(req, blk); return res.status(r.status).json(r.body); }
 
         // ❗ TUZATILDI: email bo'yicha eq emas — hammasini olib JS da topamiz
         const { data: allUsers } = await supabase.from('admincustomers').select('*').limit(1000);
         const user = (allUsers || []).find(u => (u.email || '').toLowerCase() === email.toLowerCase().trim());
 
-        if (!user) return res.status(401).json({ success: false, message: 'Email yoki parol noto\'g\'ri!' });
+        if (!user) { const r = lockout.failResponse(req, await lockout.recordFailure(supabase, req)); return res.status(r.status).json(r.body); }
 
         const isMatch = await bcrypt.compare(password, user.password);
-        if (!isMatch) return res.status(401).json({ success: false, message: 'Email yoki parol noto\'g\'ri!' });
+        if (!isMatch) { const r = lockout.failResponse(req, await lockout.recordFailure(supabase, req)); return res.status(r.status).json(r.body); }
+        await lockout.clearFailures(supabase, req);
 
         if (user.status === 'blocked') {
             const banReason = pick(user, 'banreason', 'banReason') || 'Noma\'lum sabab';
