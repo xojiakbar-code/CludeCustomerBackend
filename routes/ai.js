@@ -7,7 +7,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
-const { TOOLS, toolByName, execute, describeAction } = require('../services/aiTools');
+const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { uploadToR2, isR2Configured } = require('../config/r2');
@@ -347,12 +347,21 @@ function fallbackModel(provider, model) {
 const sleep = ms => new Promise(rs => setTimeout(rs, ms));
 // 429: kutib qayta urinish (jonli xabar bilan), keyin boshqa modelga o'tish
 async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl }) {
-  let cur = model, retries = 0, totalWait = 0, fellBack = false;
+  let cur = model, retries = 0, totalWait = 0, fellBack = false, validationRetried = false;
+  let curTools = tools, curSystem = SYSTEM;
   for (;;) {
     try {
-      const r = await callProvider({ provider, model: cur, key, system: SYSTEM, messages, tools, fetchImpl });
+      const r = await callProvider({ provider, model: cur, key, system: curSystem, messages, tools: curTools, fetchImpl });
       return { r, modelUsed: cur };
     } catch (e) {
+      // Vosita sxemasi validatsiyasi 400: bir marta plan vositasiz + tuzatish ko'rsatmasi bilan qayta urinish
+      if (e.status === 400 && e.toolValidation && !validationRetried) {
+        validationRetried = true;
+        curTools = (tools || []).filter(t => t.name !== 'plan');
+        curSystem = SYSTEM + "\n[Ichki tuzatish: oldingi vosita chaqiruvi sxemaga mos kelmadi. Endi plan vositasini chaqirma; boshqa vositalarni aniq sxema bo'yicha, barcha kerakli maydonlar bilan chaqir.]";
+        if (send) send({ type: 'thinking', label: 'Davom etyapman...' });
+        continue;
+      }
       if (e.status !== 429) throw e;
       const wait = e.retryAfterSec || 20;
       if (retries < 3 && wait <= 45 && totalWait + wait <= 90) {
@@ -425,8 +434,9 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       for (const call of r.toolCalls) {
         const tool = toolByName[call.name];
         if (!tool) { messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: 'Noma\'lum vosita' } }); continue; }
+        call.args = normalizeToolArgs(call.name, call.args);
         if (call.name === 'plan') {
-          send({ type: 'plan', steps: (call.args.steps || []).map(String) });
+          send({ type: 'plan', steps: normalizePlanSteps(call.args) });
           messages.push({ role: 'tool', toolCallId: call.id, name: 'plan', content: { ok: true } });
           continue;
         }
@@ -495,7 +505,7 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
   catch (e) { return res.status(400).json({ success: false, message: e.message }); }
   const send = streamer(res);
   send({ type: 'thinking', label: 'Thinking...' });
-  const actions = data.name === '__batch' ? (data.args.actions || []) : [{ name: data.name, args: data.args, toolCallId: req.body?.toolCallId || 'confirm' }];
+  const actions = (data.name === '__batch' ? (data.args.actions || []) : [{ name: data.name, args: data.args, toolCallId: req.body?.toolCallId || 'confirm' }]).map(x => ({ ...x, args: normalizeToolArgs(x.name, x.args) }));
   const executed = [];
   const { s: st } = await getSettings(req.userId); const aiS = aiOf(st);
   const ctx = { provider: aiS?.provider, key: aiS?.keyEnc ? decryptToken(aiS.keyEnc) : null, onProgress: pr => send({ type: 'tool_progress', ...pr }) };

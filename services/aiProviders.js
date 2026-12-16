@@ -49,6 +49,9 @@ function keyProviderMismatch(provider, key) {
 }
 const IMAGE_MODELS = { gemini: 'gemini-2.5-flash-image', openai: 'gpt-image-1' };
 
+function isToolValidationText(text) {
+  return /tool call validation|parameters for tool|did not match schema|missing properties|invalid tool call|tool.*schema.*(error|invalid)|function call.*(invalid|validation)/i.test(String(text || ''));
+}
 function friendlyError(provider, status, bodyText) {
   const raw = String(bodyText || '');
   // Provayderning asl xabarini ajratib olish (kalitga o'xshash qismlar yashiriladi)
@@ -61,7 +64,8 @@ function friendlyError(provider, status, bodyText) {
   } catch (e) { detail = raw.slice(0, 200); }
   detail = detail.replace(/(AIza|AQ\.|gsk_|sk-ant-|sk-)[A-Za-z0-9._-]{6,}/g, '$1...').replace(/\s+/g, ' ').trim().slice(0, 240);
   const t = raw + ' ' + detail;
-  const tail = detail ? ` Google javobi: "${detail}"` : '';
+  const providerNames = { gemini: 'Google', groq: 'Groq', openai: 'OpenAI', anthropic: 'Claude' };
+  const tail = detail ? ` ${providerNames[provider] || 'AI xizmati'} javobi: "${detail}"` : '';
   if (provider === 'gemini' && /FREE_TIER_VERIFICATION_REQUIRED/i.test(t))
     return "Gemini loyihangiz bepul tarif uchun tasdiqlanmagan (403). Kalitning o'zi yetarli emas: aistudio.google.com da loyihani ochib QR orqali tasdiqlang yoki AI Studio'da yangi loyiha yaratib o'sha yerdan yangi kalit oling." + tail;
   if (provider === 'gemini' && /ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(t))
@@ -77,10 +81,11 @@ function friendlyError(provider, status, bodyText) {
   if (status === 401 || status === 403) return `API kalit qabul qilinmadi (${status}). Kalit to'liq nusxalanganini va provayder to'g'ri tanlanganini tekshiring.` + tail;
   if (status === 429) return provider === 'groq' ? "Groq limiti tugadi (429). Biroz kutib qayta urining yoki modelni almashtiring." : "Limit tugadi (429). Biroz kutib qayta urining yoki boshqa kalit/model tanlang.";
   if (status === 404) return "Model topilmadi (404). Sozlamalarda Model ro'yxatidan boshqa model tanlang (masalan \"Modellarni yangilash\" tugmasini bosing).";
+  if (isToolValidationText(t)) return "Model buyruqni noto'g'ri shaklda yubordi. Qayta urinib ko'ring — takrorlansa modelni almashtiring.";
   return `AI xizmati xato qaytardi (${status}).` + tail;
 }
 class ProviderError extends Error {
-  constructor(message, status, retryAfterSec) { super(message); this.status = status; this.retryAfterSec = retryAfterSec || null; }
+  constructor(message, status, retryAfterSec, opts = {}) { super(message); this.status = status; this.retryAfterSec = retryAfterSec || null; this.toolValidation = !!opts.toolValidation; }
 }
 // 429 da qancha kutish kerakligini aniqlash: retry-after header yoki matndagi "try again in 12.3s"
 function parseRetryAfter(text, headers) {
@@ -94,7 +99,7 @@ function parseRetryAfter(text, headers) {
   return null;
 }
 function providerError(provider, status, text, headers) {
-  return new ProviderError(friendlyError(provider, status, text), status, status === 429 ? parseRetryAfter(text, headers) : null);
+  return new ProviderError(friendlyError(provider, status, text), status, status === 429 ? parseRetryAfter(text, headers) : null, { toolValidation: status === 400 && isToolValidationText(text) });
 }
 async function postJson(url, headers, body, fetchImpl) {
   const ctrl = new AbortController();
@@ -257,4 +262,4 @@ async function listModels({ provider, key: rawKey, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };
+module.exports = { ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };

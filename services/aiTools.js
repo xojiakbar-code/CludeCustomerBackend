@@ -81,14 +81,14 @@ const str = d => ({ type: 'string', description: d });
 const num = d => ({ type: 'number', description: d });
 
 const TOOLS = [
-  { name: 'plan', icon: 'list-checks', write: false, label: 'Reja tuzayapman', source: 'AI agent', description: 'Har bir vazifa boshida birinchi chaqir: bajariladigan qadamlar rejasi.', schema: S({ steps: { type: 'array', items: { type: 'string' }, description: 'Qadamlar ro\'yxati (o\'zbekcha, qisqa)' } }, ['steps']) },
+  { name: 'plan', icon: 'list-checks', write: false, label: 'Reja tuzayapman', source: 'AI agent', description: 'Har bir vazifa boshida birinchi chaqir: bajariladigan qadamlar rejasi. steps: qadamlar massivi.', schema: S({ steps: {}, plan: {}, items: {}, tasks: {}, text: {} }) },
   { name: 'dashboard_summary', icon: 'layout-dashboard', label: 'Umumiy holatni tekshiryapman', source: 'Dashboard', description: 'O\'quvchi/o\'qituvchi/xodim/guruh soni, daromad, zarar, qarz.', schema: S({}) },
   { name: 'search_students', icon: 'graduation-cap', label: 'O\'quvchilar bazasidan qidiryapman', source: 'O\'quvchilar', description: 'O\'quvchilarni ism/telefon bo\'yicha qidirish (bo\'sh = hammasi).', schema: S({ query: str('Qidiruv matni') }) },
   { name: 'search_teachers', icon: 'presentation', label: 'O\'qituvchilar bazasidan qidiryapman', source: 'O\'qituvchilar', description: 'O\'qituvchilarni qidirish.', schema: S({ query: str('Qidiruv') }) },
   { name: 'search_staff', icon: 'briefcase', label: 'Xodimlar bazasidan qidiryapman', source: 'Xodimlar', description: 'Xodimlarni qidirish.', schema: S({ query: str('Qidiruv') }) },
   { name: 'search_groups', icon: 'users', label: 'Guruhlar bazasidan qidiryapman', source: 'Guruhlar', description: 'Guruhlarni qidirish.', schema: S({ query: str('Qidiruv') }) },
   { name: 'search_subjects', icon: 'book-open', label: 'Fanlar bazasidan qidiryapman', source: 'Fanlar', description: 'Fanlarni qidirish.', schema: S({ query: str('Qidiruv') }) },
-  { name: 'get_profile', icon: 'user-round', label: 'Profilni ochayapman', source: 'CRM profili', description: 'Bitta o\'quvchi/o\'qituvchi/xodim/guruh profili (id yoki ism).', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
+  { name: 'get_profile', icon: 'user-round', label: 'Profilni ochayapman', source: 'CRM profili', description: 'Bitta o\'quvchi/o\'qituvchi/xodim/guruh profili (id yoki ism).', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism') }) },
   { name: 'list_payments', icon: 'wallet', label: 'To\'lovlar bo\'limidan hisoblayapman', source: 'To\'lovlar', description: 'To\'lovlar ro\'yxati filtr bilan.', schema: S({ period: { type: 'string', enum: ['today', 'week', 'month', 'all', 'custom'] }, from: str('YYYY-MM-DD'), to: str('YYYY-MM-DD'), type: { type: 'string', enum: ['student_fee', 'teacher_salary', 'staff_salary', 'other_income'] }, limit: num('Maks yozuv (default 30)') }) },
   { name: 'reports_summary', icon: 'chart-column', label: 'Hisobotlardan hisoblayapman', source: 'Hisobotlar', description: 'Daromad, zarar, sof foyda davr bo\'yicha.', schema: S({ period: { type: 'string', enum: ['today', 'week', 'month', 'all', 'custom'] }, from: str('YYYY-MM-DD'), to: str('YYYY-MM-DD') }) },
   { name: 'list_debtors', icon: 'triangle-alert', label: 'Qarzdorlarni tekshiryapman', source: 'Qarzlar', description: 'Qarzdorlar ro\'yxati summa va muddat bilan.', schema: S({}) },
@@ -96,30 +96,68 @@ const TOOLS = [
   { name: 'list_notifications', icon: 'bell', label: 'Bildirishnomalarni tekshiryapman', source: 'Bildirishnomalar', description: 'Oxirgi bildirishnomalar.', schema: S({ limit: num('Soni') }) },
   { name: 'group_fill', icon: 'users', label: 'Guruhlar to\'lishini tekshiryapman', source: 'Guruhlar', description: 'Har guruhda nechta o\'quvchi.', schema: S({}) },
   // WRITE — tasdiqlash kerak
-  { name: 'add_student', icon: 'user-plus', write: true, label: 'Yangi o\'quvchi qo\'shayapman', source: 'O\'quvchilar', description: 'Yangi o\'quvchi. teacherIdOrName va monthlyPayment majburiy.', schema: S({ fullName: str('F.I.SH'), teacherIdOrName: str('O\'qituvchi id/ismi'), monthlyPayment: num('Oylik to\'lov so\'m'), phone: str('Telefon'), email: str('Email'), password: str('Parol (bo\'sh bo\'lsa avtomatik)') }, ['fullName', 'teacherIdOrName', 'monthlyPayment']) },
+  { name: 'add_student', icon: 'user-plus', write: true, label: 'Yangi o\'quvchi qo\'shayapman', source: 'O\'quvchilar', description: 'Yangi o\'quvchi. teacherIdOrName va monthlyPayment majburiy.', schema: S({ fullName: str('F.I.SH'), teacherIdOrName: str('O\'qituvchi id/ismi'), monthlyPayment: num('Oylik to\'lov so\'m'), phone: str('Telefon'), email: str('Email'), password: str('Parol (bo\'sh bo\'lsa avtomatik)') }, ['fullName']) },
   { name: 'add_teacher', icon: 'user-plus', write: true, label: 'Yangi o\'qituvchi qo\'shayapman', source: 'O\'qituvchilar', description: 'Yangi o\'qituvchi.', schema: S({ fullName: str('F.I.SH'), subject: str('Fan'), salary: num('Oylik maosh'), phone: str('Telefon'), email: str('Email') }, ['fullName']) },
-  { name: 'add_staff', icon: 'user-plus', write: true, label: 'Yangi xodim qo\'shayapman', source: 'Xodimlar', description: 'Yangi xodim.', schema: S({ fullName: str('F.I.SH'), position: str('Lavozim'), salary: num('Maosh'), phone: str('Telefon') }, ['fullName', 'position', 'salary']) },
+  { name: 'add_staff', icon: 'user-plus', write: true, label: 'Yangi xodim qo\'shayapman', source: 'Xodimlar', description: 'Yangi xodim.', schema: S({ fullName: str('F.I.SH'), position: str('Lavozim'), salary: num('Maosh'), phone: str('Telefon') }, ['fullName']) },
   { name: 'add_group', icon: 'users', write: true, label: 'Yangi guruh ochayapman', source: 'Guruhlar', description: 'Yangi guruh.', schema: S({ name: str('Guruh nomi'), subject: str('Fan'), teacherIdOrName: str('O\'qituvchi') }, ['name']) },
   { name: 'add_subject', icon: 'book-plus', write: true, label: 'Yangi fan qo\'shayapman', source: 'Fanlar', description: 'Yangi fan.', schema: S({ name: str('Fan nomi'), price: num('Narxi') }, ['name']) },
-  { name: 'edit_record', icon: 'pen-line', write: true, label: 'Yozuvni tahrirlayapman', source: 'CRM', description: 'O\'quvchi/o\'qituvchi/xodim/guruh asosiy maydonlarini tahrirlash.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism'), fullName: str('Yangi ism'), phone: str('Telefon'), email: str('Email'), subject: str('Fan'), position: str('Lavozim'), amount: num('Oylik to\'lov/maosh'), status: str('active/inactive/frozen'), name: str('Guruh nomi') }, ['kind', 'idOrName']) },
-  { name: 'add_payment', icon: 'wallet', write: true, label: 'To\'lov yozayapman', source: 'To\'lovlar', description: 'To\'lov qo\'shish: student_fee (o\'quvchi), teacher_salary, staff_salary, other_income (boshqa daromad).', schema: S({ type: { type: 'string', enum: ['student_fee', 'teacher_salary', 'staff_salary', 'other_income'] }, personIdOrName: str('Shaxs id/ismi (other_income da kerak emas)'), amount: num('Summa so\'m'), method: str('cash/click/payme/paynet/uzum/uzcard/humo/visa/mastercard/applepay/googlepay/other'), note: str('Izoh') }, ['type', 'amount']) },
-  { name: 'mark_attendance', icon: 'calendar-check', write: true, label: 'Davomat belgilayapman', source: 'Davomat', description: 'Davomat: present=keldi, absent=kelmadi, absent_reason=sababli.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff'] }, personIdOrName: str('Shaxs'), status: { type: 'string', enum: ['present', 'absent', 'absent_reason'] }, date: str('YYYY-MM-DD, default bugun'), reason: str('Sabab') }, ['kind', 'personIdOrName', 'status']) },
-  { name: 'add_notification', icon: 'bell-plus', write: true, label: 'Bildirishnoma yozayapman', source: 'Bildirishnomalar', description: 'O\'ziga bildirishnoma qo\'shish.', schema: S({ title: str('Sarlavha'), message: str('Matn') }, ['title', 'message']) },
+  { name: 'edit_record', icon: 'pen-line', write: true, label: 'Yozuvni tahrirlayapman', source: 'CRM', description: 'O\'quvchi/o\'qituvchi/xodim/guruh asosiy maydonlarini tahrirlash.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism'), fullName: str('Yangi ism'), phone: str('Telefon'), email: str('Email'), subject: str('Fan'), position: str('Lavozim'), amount: num('Oylik to\'lov/maosh'), status: str('active/inactive/frozen'), name: str('Guruh nomi') }) },
+  { name: 'add_payment', icon: 'wallet', write: true, label: 'To\'lov yozayapman', source: 'To\'lovlar', description: 'To\'lov qo\'shish: student_fee (o\'quvchi), teacher_salary, staff_salary, other_income (boshqa daromad).', schema: S({ type: { type: 'string', enum: ['student_fee', 'teacher_salary', 'staff_salary', 'other_income'] }, personIdOrName: str('Shaxs id/ismi (other_income da kerak emas)'), amount: num('Summa so\'m'), method: str('cash/click/payme/paynet/uzum/uzcard/humo/visa/mastercard/applepay/googlepay/other'), note: str('Izoh') }, ['amount']) },
+  { name: 'mark_attendance', icon: 'calendar-check', write: true, label: 'Davomat belgilayapman', source: 'Davomat', description: 'Davomat: present=keldi, absent=kelmadi, absent_reason=sababli.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff'] }, personIdOrName: str('Shaxs'), status: { type: 'string', enum: ['present', 'absent', 'absent_reason'] }, date: str('YYYY-MM-DD, default bugun'), reason: str('Sabab') }, ['personIdOrName']) },
+  { name: 'add_notification', icon: 'bell-plus', write: true, label: 'Bildirishnoma yozayapman', source: 'Bildirishnomalar', description: 'O\'ziga bildirishnoma qo\'shish.', schema: S({ title: str('Sarlavha'), message: str('Matn') }) },
   { name: 'delete_record', icon: 'trash-2', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
-  { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }, ['query']) },
-  { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }, ['prompt']) },
+  { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }) },
+  { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }) },
 ];
 const toolByName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
 const TABLES = { student: 'students', teacher: 'teachers', staff: 'staff', group: 'groups', subject: 'subjects', payment: 'payments' };
 const LABELS = { student: "O'quvchi", teacher: "O'qituvchi", staff: 'Xodim', group: 'Guruh', subject: 'Fan', payment: "To'lov" };
 
-function describeAction(name, a = {}) {
+// Model argumentlarini tolerant normallashtirish: noto'g'ri shakl butun turnni 400 qilmasin
+function normalizePlanSteps(a = {}) {
+  const raw = a.steps ?? a.plan ?? a.items ?? a.tasks ?? a.text ?? a.step ?? [];
+  let arr = [];
+  if (Array.isArray(raw)) arr = raw;
+  else if (typeof raw === 'string') arr = raw.split(/\r?\n|;|(?<=\.)\s+(?=\d+[.)]\s)/);
+  else if (raw && typeof raw === 'object') arr = Object.values(raw);
+  return arr.map(x => {
+    if (x && typeof x === 'object') return String(x.title || x.step || x.text || x.name || x.description || '').trim();
+    return String(x || '').replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
+  }).filter(Boolean).slice(0, 8);
+}
+function normalizeToolArgs(name, args) {
+  const a = (args && typeof args === 'object' && !Array.isArray(args)) ? { ...args } : {};
+  const alias = (dst, ...srcs) => { if (a[dst] === undefined || a[dst] === null || a[dst] === '') for (const k of srcs) if (a[k] !== undefined && a[k] !== null && a[k] !== '') { a[dst] = a[k]; break; } };
+  if (name === 'plan') { a.steps = normalizePlanSteps(a); return a; }
+  alias('query', 'q', 'search', 'text', 'keyword');
+  alias('fullName', 'name', 'ism', 'fio', 'fullname');
+  alias('idOrName', 'id', 'name', 'person', 'personIdOrName', 'fullName');
+  alias('personIdOrName', 'person', 'idOrName', 'id', 'name', 'fullName', 'student', 'teacher', 'staff');
+  alias('teacherIdOrName', 'teacher', 'teacherId', 'teacherName');
+  alias('monthlyPayment', 'monthlypayment', 'paymentAmount', 'amount', 'price', 'summa');
+  alias('salary', 'amount', 'maosh', 'summa');
+  alias('amount', 'summa', 'price', 'monthlyPayment', 'salary');
+  alias('name', 'title', 'nom');
+  alias('title', 'name', 'sarlavha');
+  alias('message', 'text', 'matn', 'description');
+  alias('prompt', 'query', 'text', 'description');
+  if (name === 'search_image') alias('query', 'prompt', 'text');
+  if ((name === 'get_profile' || name === 'edit_record' || name === 'delete_record') && !a.kind) a.kind = 'student';
+  if (name === 'mark_attendance') { if (!a.kind) a.kind = 'student'; if (!a.status) a.status = 'present'; }
+  if (name === 'add_payment' && !a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income';
+  if (name === 'add_staff') { if (!a.position) a.position = 'Xodim'; if (a.salary === undefined) a.salary = 0; }
+  if (name === 'add_notification') { if (!a.title) a.title = 'Bildirishnoma'; if (!a.message) a.message = a.title; }
+  return a;
+}
+function describeAction(name, rawArgs = {}) {
+  const a = normalizeToolArgs(name, rawArgs);
   const amt = a.amount || a.monthlyPayment || a.salary;
   const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
   return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
 }
 
-async function execute(userId, name, a = {}, ctx = {}) {
+async function execute(userId, name, rawArgs = {}, ctx = {}) {
+  const a = normalizeToolArgs(name, rawArgs);
   const now = new Date().toISOString();
   switch (name) {
     case 'plan': return { data: { ok: true }, summary: 'Reja tayyor: ' + (a.steps || []).length + ' qadam' };
@@ -467,4 +505,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
+module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
