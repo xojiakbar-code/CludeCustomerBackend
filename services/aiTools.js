@@ -106,7 +106,7 @@ const TOOLS = [
   { name: 'mark_attendance', icon: 'calendar-check', write: true, label: 'Davomat belgilayapman', source: 'Davomat', description: 'Davomat: present=keldi, absent=kelmadi, absent_reason=sababli.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff'] }, personIdOrName: str('Shaxs'), status: { type: 'string', enum: ['present', 'absent', 'absent_reason'] }, date: str('YYYY-MM-DD, default bugun'), reason: str('Sabab') }, ['kind', 'personIdOrName', 'status']) },
   { name: 'add_notification', icon: 'bell-plus', write: true, label: 'Bildirishnoma yozayapman', source: 'Bildirishnomalar', description: 'O\'ziga bildirishnoma qo\'shish.', schema: S({ title: str('Sarlavha'), message: str('Matn') }, ['title', 'message']) },
   { name: 'delete_record', icon: 'trash-2', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
-  { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Openverse / Wikimedia', description: "Internetdan (ochiq litsenziyali) rasm topish va chatga qo'yish. Foydalanuvchi rasm so'rasa ishlat. Query inglizcha bo'lsa natija yaxshi chiqadi.", schema: S({ query: str('Qidiruv (inglizcha tavsiya)'), count: num('Nechta rasm (1-6, default 3)') }, ['query']) },
+  { name: 'search_image', icon: 'image-search', label: 'Rasm qidiryapman', source: 'Bing / DuckDuckGo / Yandex rasmlari', description: "Internetdan rasm topish va chatga qo'yish (joy, yodgorlik, shaxs — aniq nom bilan). Foydalanuvchi rasm so'rasa ishlat. Query ni foydalanuvchi tilida, aniq yoz (masalan: Andijon Bog'ishamol Bobur bog'i choynak).", schema: S({ query: str('Qidiruv (aniq nom, foydalanuvchi tilida)'), count: num('Nechta rasm (1-6, default 6)') }, ['query']) },
   { name: 'generate_image', icon: 'image-plus', label: 'Rasm generatsiya qilyapman', source: 'AI generatsiya', description: "Yangi rasm yaratish (Gemini/OpenAI kaliti bo'lsa). Promptni batafsil inglizcha yoz. Groq/Claude da avtomatik qidiruvga o'tadi.", schema: S({ prompt: str('Rasm tavsifi (inglizcha batafsil)') }, ['prompt']) },
 ];
 const toolByName = Object.fromEntries(TOOLS.map(t => [t.name, t]));
@@ -284,7 +284,7 @@ async function execute(userId, name, a = {}, ctx = {}) {
       return { data: { deleted: String(rowId(row)) }, summary: `${LABELS[a.kind]} o'chirildi: ${nameOf(row) || rowId(row)}` };
     }
     case 'search_image': {
-      const images = await searchImages(a.query, a.count);
+      const images = await searchImages(a.query, a.count || 6);
       if (!images.length) throw new Error(`"${a.query}" bo'yicha rasm topilmadi. Boshqa so'z bilan urinib ko'ring.`);
       return { data: { found: images.length, titles: images.map(i => i.title), note: 'Rasmlar chatda ko\'rsatildi. Foydalanuvchiga qisqa ayt, URL yozma.' }, summary: `${images.length} ta rasm topildi (${images[0].source})`, images };
     }
@@ -303,11 +303,19 @@ async function execute(userId, name, a = {}, ctx = {}) {
 }
 
 
-// Ochiq litsenziyali rasmlar: Openverse (kalitsiz), zaxira — Wikimedia Commons.
+// Rasm qidiruv: veb manbalar (Bing/DuckDuckGo/Yandex, kalitsiz) + ochiq litsenziya zaxira.
+const IMG_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+async function fetchText(url, fetchImpl, headers = {}, ms = 8000) {
+  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await (fetchImpl || fetch)(url, { headers: { 'User-Agent': IMG_UA, 'Accept-Language': 'uz,ru;q=0.9,en;q=0.8', ...headers }, signal: ctrl.signal, redirect: 'follow' });
+    if (!r.ok) return null;
+    return await r.text();
+  } catch (e) { return null; } finally { clearTimeout(t); }
+}
 async function fetchJson(url, fetchImpl) {
-  const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 15000);
-  try { const r = await (fetchImpl || fetch)(url, { headers: { 'User-Agent': 'CludeCRM-AI/1.0' }, signal: ctrl.signal }); if (!r.ok) return null; return await r.json(); }
-  catch (e) { return null; } finally { clearTimeout(t); }
+  const txt = await fetchText(url, fetchImpl, { 'User-Agent': 'CludeCRM-AI/1.0' }, 15000);
+  try { return txt ? JSON.parse(txt) : null; } catch (e) { return null; }
 }
 function shapeOpenverse(json, count) {
   return (json?.results || []).filter(r => r.url).slice(0, count).map(r => ({
@@ -323,16 +331,103 @@ function shapeWikimedia(json, count) {
     return { url: ii.url, thumb: ii.thumburl || ii.url, title: String(pg.title || 'Rasm').replace(/^File:/, '').slice(0, 90), attribution: 'Wikimedia Commons', source: 'Wikimedia Commons', page: ii.descriptionurl || '' };
   });
 }
+// --- Veb manbalar ---
+async function ddgImages(q, fetchImpl) {
+  const page = await fetchText('https://duckduckgo.com/?q=' + encodeURIComponent(q) + '&iax=images&ia=images', fetchImpl);
+  const m = page && page.match(/vqd=["']?([\d-]+)/);
+  if (!m) return [];
+  const txt = await fetchText(`https://duckduckgo.com/i.js?l=wt-wt&o=json&q=${encodeURIComponent(q)}&vqd=${m[1]}&f=,,,&p=1`, fetchImpl, { Referer: 'https://duckduckgo.com/' });
+  let j = null; try { j = txt && JSON.parse(txt); } catch (e) {}
+  return (j?.results || []).filter(r => r.image).map(r => ({
+    url: r.image, thumb: r.thumbnail || r.image, title: String(r.title || 'Rasm').slice(0, 110),
+    attribution: r.source || '', source: 'DuckDuckGo', page: r.url || '', width: r.width || 0, height: r.height || 0
+  }));
+}
+async function bingImages(q, fetchImpl) {
+  const html = await fetchText('https://www.bing.com/images/search?q=' + encodeURIComponent(q) + '&form=HDRSC2&first=1', fetchImpl);
+  if (!html) return [];
+  const out = [];
+  for (const it of html.matchAll(/m="(\{[^"]+\})"/g)) {
+    try {
+      const j = JSON.parse(it[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
+      if (j.murl) out.push({ url: j.murl, thumb: j.turl || j.murl, title: String(j.t || 'Rasm').slice(0, 110), attribution: '', source: 'Bing', page: j.purl || '', width: 0, height: 0 });
+    } catch (e) {}
+  }
+  return out;
+}
+async function yandexImages(q, fetchImpl) {
+  const html = await fetchText('https://yandex.com/images/search?text=' + encodeURIComponent(q), fetchImpl, { 'Accept-Language': 'ru,en;q=0.8' });
+  if (!html || /showcaptcha/i.test(html)) return [];
+  const h = html.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#x27;/g, "'");
+  const out = [];
+  for (const m of h.matchAll(/"origUrl":"([^"]+)"[\s\S]{0,700}?"snippet":\{"title":"([^"]*)"/g)) {
+    out.push({ url: m[1].replace(/\\\//g, '/'), thumb: m[1].replace(/\\\//g, '/'), title: String(m[2] || 'Rasm').slice(0, 110), attribution: '', source: 'Yandex', page: '', width: 0, height: 0 });
+  }
+  return out;
+}
+// --- So'rov variantlari: o'zbekcha -> ruscha/inglizcha kalit so'zlar ---
+const UZ_RU = { andijon: 'Андижан', toshkent: 'Ташкент', samarqand: 'Самарканд', buxoro: 'Бухара', xiva: 'Хива', fargona: 'Фергана', namangan: 'Наманган', choynak: 'чайник', piyola: 'пиала', bog: 'парк', bogi: 'парк', haykal: 'памятник', haykali: 'памятник', yodgorlik: 'памятник', yodgorligi: 'памятник', masjid: 'мечеть', madrasa: 'медресе', muzey: 'музей', tog: 'гора', daryo: 'река', shahar: 'город', bozor: 'базар', minora: 'минарет', saroy: 'дворец', qalqa: 'крепость', qala: 'крепость' };
+const UZ_EN = { choynak: 'teapot', piyola: 'bowl', bog: 'park', bogi: 'park', haykal: 'monument', haykali: 'monument', yodgorlik: 'monument', yodgorligi: 'monument', masjid: 'mosque', muzey: 'museum', tog: 'mountain', daryo: 'river', bozor: 'bazaar', minora: 'minaret', saroy: 'palace', andijon: 'Andijan', toshkent: 'Tashkent', samarqand: 'Samarkand', buxoro: 'Bukhara', xiva: 'Khiva' };
+const normWord = w => w.toLowerCase().replace(/['’`‘]/g, '').replace(/[^a-zа-яё0-9]/gi, '');
+const STOP = new Set(['viloyati','viloyat','rasmi','rasmini','rasm','topib','ber','dagi','shahar','shahri','tumani','tuman']);
+function stem(w) {
+  let x = w.replace(/(dagi|dagi|ning|lari|larni|ga|da|ni|si)$/, '');
+  if (x.startsWith('bogishamol')) return 'bogishamol';
+  if (x.startsWith('bog') && x.length <= 5) return 'bog';
+  return x.length >= 3 ? x : w;
+}
+function queryVariants(query) {
+  const q = String(query || '').trim();
+  const words = q.split(/\s+/).map(normWord).filter(w => w && !STOP.has(w)).map(stem);
+  const variants = [words.join(' ') || q];
+  const ru = words.map(w => UZ_RU[w] || (w === 'bobur' ? 'Бабура' : w === 'bogishamol' ? 'Богишамол' : w)).join(' ');
+  if (ru && ru.toLowerCase() !== q.toLowerCase()) variants.push(ru);
+  const en = words.map(w => UZ_EN[w] || (w === 'bobur' ? 'Babur' : w === 'bogishamol' ? 'Bogishamol' : w)).join(' ');
+  if (en && en.toLowerCase() !== q.toLowerCase() && en !== ru) variants.push(en);
+  return [...new Set(variants)].slice(0, 3);
+}
+const SYN = { choynak: ['choynak', 'чайник', 'teapot'], bog: ['bog', 'парк', 'park', 'bogishamol', 'богишамол'], bobur: ['bobur', 'бабур', 'babur'], andijon: ['andijon', 'андижан', 'andijan'], toshkent: ['toshkent', 'ташкент', 'tashkent'], haykal: ['haykal', 'памятник', 'monument', 'statue'], masjid: ['masjid', 'мечеть', 'mosque'] };
+function scoreImage(img, query, rank) {
+  const hay = (img.title + ' ' + img.url + ' ' + (img.page || '')).toLowerCase().replace(/['’`‘]/g, '');
+  let score = Math.max(0, 30 - rank); // manba tartibi
+  for (const w of String(query).split(/\s+/).map(normWord).filter(w => w.length > 2)) {
+    const syns = SYN[w] || [w];
+    if (syns.some(s => hay.includes(s))) score += 25;
+  }
+  if (img.width && img.width < 300) score -= 40;
+  if (/ytimg\.com/.test(img.url)) score -= 6; // video muqovasi fotodan keyin
+  if (/uzum|olx|aliexpress|wildberries/.test(hay)) score -= 25; // mahsulot rasmlari
+  return score;
+}
 async function searchImages(query, count, fetchImpl) {
-  const n = Math.max(1, Math.min(6, Number(count) || 3));
-  const q = encodeURIComponent(String(query || '').trim());
+  const n = Math.max(1, Math.min(6, Number(count) || 6));
+  const q = String(query || '').trim();
   if (!q) return [];
-  const ov = await fetchJson(`https://api.openverse.org/v1/images/?q=${q}&page_size=${n * 2}&filter_dead=false`, fetchImpl);
-  let imgs = shapeOpenverse(ov, n);
-  if (imgs.length) return imgs;
-  const wm = await fetchJson(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${q}%20filetype:bitmap&gsrnamespace=6&gsrlimit=${n * 2}&prop=imageinfo&iiprop=url&iiurlwidth=900&format=json`, fetchImpl);
-  imgs = shapeWikimedia(wm, n);
-  return imgs;
+  const variants = queryVariants(q);
+  const jobs = [];
+  variants.forEach((v, vi) => {
+    jobs.push(ddgImages(v, fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + vi * 4 }))).catch(() => []));
+    if (vi < 2) jobs.push(bingImages(v, fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + vi * 4 }))).catch(() => []));
+  });
+  jobs.push(yandexImages(variants[1] || variants[0], fetchImpl).then(r => r.map((x, i) => ({ ...x, _rank: i + 2 }))).catch(() => []));
+  const all = (await Promise.all(jobs)).flat();
+  const seen = new Set(); const uniq = [];
+  for (const img of all) {
+    if (!/^https?:\/\//.test(img.url)) continue;
+    const key = img.url.split('?')[0].toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key); uniq.push(img);
+  }
+  uniq.sort((a, b) => scoreImage(b, q, b._rank) - scoreImage(a, q, a._rank));
+  let imgs = uniq.slice(0, n).map(({ _rank, width, height, ...rest }) => rest);
+  if (imgs.length >= Math.min(3, n)) return imgs;
+  // Zaxira: ochiq litsenziya
+  const eq = encodeURIComponent(q);
+  const ov = await fetchJson(`https://api.openverse.org/v1/images/?q=${eq}&page_size=${n * 2}&filter_dead=false`, fetchImpl);
+  imgs = imgs.concat(shapeOpenverse(ov, n - imgs.length));
+  if (imgs.length) return imgs.slice(0, n);
+  const wm = await fetchJson(`https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${eq}%20filetype:bitmap&gsrnamespace=6&gsrlimit=${n * 2}&prop=imageinfo&iiprop=url&iiurlwidth=900&format=json`, fetchImpl);
+  return shapeWikimedia(wm, n);
 }
 
-module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, shapeOpenverse, shapeWikimedia };
+module.exports = { TOOLS, toolByName, execute, describeAction, fmt, searchImages, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
