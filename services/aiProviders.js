@@ -42,6 +42,23 @@ function friendlyError(provider, status, bodyText) {
   if (status === 404) return "Model topilmadi (404). Sozlamalarda Model ro'yxatidan boshqa model tanlang (masalan \"Modellarni yangilash\" tugmasini bosing).";
   return `AI xizmati xato qaytardi (${status}). ${t.slice(0, 160)}`;
 }
+class ProviderError extends Error {
+  constructor(message, status, retryAfterSec) { super(message); this.status = status; this.retryAfterSec = retryAfterSec || null; }
+}
+// 429 da qancha kutish kerakligini aniqlash: retry-after header yoki matndagi "try again in 12.3s"
+function parseRetryAfter(text, headers) {
+  const h = headers && (typeof headers.get === 'function' ? headers.get('retry-after') : headers['retry-after']);
+  if (h && !isNaN(Number(h))) return Math.ceil(Number(h));
+  const t = String(text || '');
+  let m = t.match(/try again in\s+(?:(\d+)m)?\s*([\d.]+)s/i);
+  if (m) return Math.ceil((Number(m[1] || 0) * 60) + Number(m[2]));
+  m = t.match(/retry[-_ ]?after["']?\s*[:=]\s*"?([\d.]+)/i);
+  if (m) return Math.ceil(Number(m[1]));
+  return null;
+}
+function providerError(provider, status, text, headers) {
+  return new ProviderError(friendlyError(provider, status, text), status, status === 429 ? parseRetryAfter(text, headers) : null);
+}
 async function postJson(url, headers, body, fetchImpl) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 60000);
@@ -49,7 +66,7 @@ async function postJson(url, headers, body, fetchImpl) {
     const res = await (fetchImpl || fetch)(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
     const text = await res.text();
     let json = null; try { json = JSON.parse(text); } catch (e) {}
-    return { status: res.status, json, text };
+    return { status: res.status, json, text, headers: res.headers };
   } catch (e) {
     if (e.name === 'AbortError') throw new Error("AI javobi 60 soniyada kelmadi. Qayta urining.");
     throw new Error('AI xizmatiga ulanib bo\'lmadi: ' + e.message);
@@ -79,11 +96,11 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl }) {
     systemInstruction: { parts: [{ text: system }] },
     contents,
     tools: [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }],
-    generationConfig: { temperature: 0.3 }
+    generationConfig: { temperature: 0.3, maxOutputTokens: 1200 }
   };
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const { status, json, text } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl);
-  if (status !== 200 || !json) throw new Error(friendlyError('gemini', status, text));
+  const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl);
+  if (status !== 200 || !json) throw providerError('gemini', status, text, headers);
   const parts = json.candidates?.[0]?.content?.parts || [];
   const textOut = parts.filter(p => p.text).map(p => p.text).join('');
   const toolCalls = parts.filter(p => p.functionCall).map((p, i) => ({ id: 'g' + Date.now() + '_' + i, name: p.functionCall.name, args: p.functionCall.args || {} }));
@@ -99,10 +116,10 @@ async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl
     else if (m.images?.length) msgs.push({ role: m.role, content: [{ type: 'text', text: m.content || '' }, ...m.images.filter(i => i && i.data).map(i => ({ type: 'image_url', image_url: { url: `data:${i.mime || 'image/jpeg'};base64,${i.data}` } }))] });
     else msgs.push({ role: m.role, content: m.content || '' });
   }
-  const body = { model, messages: msgs, temperature: 0.3, tools: tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })), tool_choice: 'auto' };
-  if (provider === 'groq') body.parallel_tool_calls = false;
-  const { status, json, text } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl);
-  if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+  const body = { model, messages: msgs, temperature: 0.3, max_tokens: 1200, tools: tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })), tool_choice: 'auto' };
+  // parallel tool calls yoqilgan: reja + bir nechta amal bitta raundda keladi (token tejaladi)
+  const { status, json, text, headers } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl);
+  if (status !== 200 || !json) throw providerError(provider, status, text, headers);
   const msg = json.choices?.[0]?.message || {};
   const toolCalls = (msg.tool_calls || []).map((c, i) => { let args = {}; const raw = c.function?.arguments; if (raw && typeof raw === 'object') args = raw; else { try { args = JSON.parse(raw || '{}'); } catch (e) {} } return { id: c.id || ('tc' + Date.now() + '_' + i), name: c.function?.name, args }; }).filter(c => c.name);
   return { text: msg.content || '', toolCalls };
@@ -116,9 +133,9 @@ async function callAnthropic({ model, key, system, messages, tools, fetchImpl })
     else if (m.images?.length) msgs.push({ role: m.role, content: [...m.images.filter(i => i && i.data).map(i => ({ type: 'image', source: { type: 'base64', media_type: i.mime || 'image/jpeg', data: i.data } })), { type: 'text', text: m.content || '' }] });
     else msgs.push({ role: m.role, content: m.content || '' });
   }
-  const body = { model, max_tokens: 4096, system, messages: msgs, tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.schema })) };
-  const { status, json, text } = await postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body, fetchImpl);
-  if (status !== 200 || !json) throw new Error(friendlyError('anthropic', status, text));
+  const body = { model, max_tokens: 1500, system, messages: msgs, tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.schema })) };
+  const { status, json, text, headers } = await postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body, fetchImpl);
+  if (status !== 200 || !json) throw providerError('anthropic', status, text, headers);
   const blocks = json.content || [];
   return {
     text: blocks.filter(b => b.type === 'text').map(b => b.text).join(''),
@@ -133,16 +150,16 @@ const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, prov
 async function generateImage({ provider, key, prompt, fetchImpl }) {
   if (provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_MODELS.gemini}:generateContent`;
-    const { status, json, text } = await postJson(url, { 'x-goog-api-key': key }, { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }, fetchImpl);
-    if (status !== 200 || !json) throw new Error(friendlyError('gemini', status, text));
+    const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, { contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'] } }, fetchImpl);
+    if (status !== 200 || !json) throw providerError('gemini', status, text, headers);
     const parts = json.candidates?.[0]?.content?.parts || [];
     const img = parts.find(x => x.inlineData?.data);
     if (!img) throw new Error("Gemini rasm qaytarmadi. Boshqacha yozib ko'ring.");
     return { url: `data:${img.inlineData.mimeType || 'image/png'};base64,${img.inlineData.data}`, title: prompt.slice(0, 80), source: 'Gemini (generatsiya)' };
   }
   if (provider === 'openai') {
-    const { status, json, text } = await postJson('https://api.openai.com/v1/images/generations', { Authorization: 'Bearer ' + key }, { model: IMAGE_MODELS.openai, prompt, size: '1024x1024', n: 1 }, fetchImpl);
-    if (status !== 200 || !json) throw new Error(friendlyError('openai', status, text));
+    const { status, json, text, headers } = await postJson('https://api.openai.com/v1/images/generations', { Authorization: 'Bearer ' + key }, { model: IMAGE_MODELS.openai, prompt, size: '1024x1024', n: 1 }, fetchImpl);
+    if (status !== 200 || !json) throw providerError('openai', status, text, headers);
     const d = json.data?.[0] || {};
     const url = d.url || (d.b64_json ? 'data:image/png;base64,' + d.b64_json : null);
     if (!url) throw new Error("OpenAI rasm qaytarmadi.");
@@ -179,16 +196,16 @@ async function listModels({ provider, key, fetchImpl }) {
   if (provider === 'groq' || provider === 'openai') {
     const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : 'https://api.openai.com/v1/models';
     const { status, json, text } = await getJson(url, { Authorization: 'Bearer ' + key }, fetchImpl);
-    if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+    if (status !== 200 || !json) throw providerError(provider, status, text, headers);
     ids = (json.data || []).map(m => m.id).filter(Boolean);
     if (provider === 'openai') ids = ids.filter(id => /^(gpt-|o[134]-|chatgpt-)/.test(id));
   } else if (provider === 'gemini') {
     const { status, json, text } = await getJson('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { 'x-goog-api-key': key }, fetchImpl);
-    if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+    if (status !== 200 || !json) throw providerError(provider, status, text, headers);
     ids = (json.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => String(m.name || '').replace(/^models\//, '')).filter(Boolean);
   } else if (provider === 'anthropic') {
     const { status, json, text } = await getJson('https://api.anthropic.com/v1/models?limit=100', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, fetchImpl);
-    if (status !== 200 || !json) throw new Error(friendlyError(provider, status, text));
+    if (status !== 200 || !json) throw providerError(provider, status, text, headers);
     ids = (json.data || []).map(m => m.id).filter(Boolean);
   } else throw new Error('Noma\'lum provayder: ' + provider);
   ids = [...new Set(ids.filter(id => !NON_CHAT.test(id)))];
@@ -199,4 +216,4 @@ async function listModels({ provider, key, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };
+module.exports = { ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema };
