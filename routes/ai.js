@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search17-uz-answer-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search18-continue-factual-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -322,6 +322,21 @@ function isTrivialAnswer(text) {
   const s = String(text || '').trim().replace(/[’‘`ʻʼ]/g, "'");
   return !s || /^(tayyor|done|ok|okay|ha|bajarildi|bo'ldi)[\s.!]*$/i.test(s);
 }
+// "Davom ettirish" o'rami: asl vazifani ajratamiz — qidiruv/javob tili
+// o'ram matnidan emas, ASL savoldan olinadi (mark zuck: butun o'ram
+// qidirilib, ruscha javob chiqib ketardi).
+function unwrapContinue(text) {
+  const m = String(text || '').match(/^(?:Davom ettir|Продолжай|Continue)\.\s*(?:Asl vazifa|Исходная задача|Original task):\s*([\s\S]+?)(?:\n(?:Allaqachon bajarildi|Уже выполнено|Already done)|$)/i);
+  return m ? m[1].trim() : null;
+}
+// Faktik javob tili = yozilgan savol tili (UI tili emas): kirill -> ru,
+// inglizcha savol -> en, aks holda o'zbekcha.
+function factualLangOf(question, uiLang) {
+  const q = String(question || '');
+  if (/[\u0400-\u04FF]/.test(q)) return 'ru';
+  if (/^(who|when|where|which|what|how|why)\b/i.test(q.trim())) return 'en';
+  return 'uz';
+}
 function selectTools(messages) {
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
   const t = routingText(messages).toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
@@ -533,7 +548,7 @@ function extractiveAnswerDetailed(messages, question, lang) {
     const en = cnt(['the','is','are','was','were','born','and','of','to','in','formerly','headquartered','early','life','parents','american','businessman','co-founded','chairman','chief','executive','officer','based','film','he','she','his','her','who','from','for','with','by','at','as','into','after','before','when','which','that','this','also','founded','known','one','first','new','years','year']);
     const uz = cnt(['va','bilan','kompaniya','kompaniyasining','joylashgan','tomonidan','hisoblanadi','ilgari','shuningdek','asoschisi','rahbari','tug\'ilgan','yilda','o\'zbekiston','milliarder','tadbirkor','texnologiya']);
     const ru = /[\u0400-\u04FF]/.test(t) ? 3 : 0;
-    return { en, uz, ru, wrong: targetLang==='uz' ? (en>=2 && uz===0) : targetLang==='ru' ? (ru===0 && (en>=2 || uz>=2)) : (uz>=2 || ru>0) };
+    return { en, uz, ru, wrong: targetLang==='uz' ? (ru>0 || (en>=2 && uz===0)) : targetLang==='ru' ? (ru===0 && (en>=2 || uz>=2)) : (uz>=2 || ru>0) };
   };
   const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^\p{L}\p{N}' ]/gu,' ');
   const stop = new Set(['kim','nima','qachon','qayerda','qancha','viloyati','tumani','tuman','haqida','uchun','bilan','andijon']);
@@ -711,7 +726,7 @@ function factualImageQuery(question, answerText) {
     // Javob boshidagi to'liq ism: "mark zuck" -> "Mark Zuckerberg"
     const lead = a.match(/^([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s*(?:\(|—|-|,)/);
     if (lead) { const et=ent.toLowerCase().split(/\s+/), lt=lead[1].toLowerCase().split(/\s+/);
-      if (et.every((w,i)=> lt[i] && (lt[i].startsWith(w) || w.startsWith(lt[i])))) return lead[1]; }
+      if (lt[0] && (lt[0].startsWith(et[0]) || et[0].startsWith(lt[0])) && lt.some(w=>w.startsWith(et[et.length-1]))) return lead[1]; }
     return ent; // Elon Musk
   }
   if (name) return (name + ' ' + place).trim();
@@ -814,10 +829,14 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     if (!key) { send({ type: 'error', message: 'Saqlangan kalitni ochib bo\'lmadi, qayta kiriting.', executed }); return res.end(); }
     const provider = ai.provider || 'gemini';
     const model = normalizeModel(provider, ai.model);
+    const rawLastUserText = String([...messages].reverse().find(m => m.role === 'user')?.content || '');
+    const continueOriginal = unwrapContinue(rawLastUserText);
+    const lastUserText = continueOriginal || rawLastUserText;
+    const factualLang = factualLangOf(lastUserText, req.body?.lang);
     let tools = selectTools(messages);
+    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")))
+      tools = TOOLS.filter(x => ['web_search', 'fetch_page'].includes(x.name)).map(compactTool);
     const maxTokens = maxTokensFor(provider, messages);
-    // Qidiruv iqtisodi: turn ichida web_search holati (oldin qidirilgan bo'lsa ham hisobga olinadi)
-    const lastUserText = String([...messages].reverse().find(m => m.role === 'user')?.content || '');
     let lastUserIdx = -1; messages.forEach((m, i) => { if (m.role === 'user') lastUserIdx = i; });
     const turnState = {
       searches: messages.slice(lastUserIdx + 1).filter(m => m.role === 'tool' && m.name === 'web_search' && m.content?.results)
@@ -842,7 +861,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
     const emitFactualDeadline = async () => {
-      const det = extractiveAnswerDetailed(messages, lastUserText, req.body?.lang);
+      const det = extractiveAnswerDetailed(messages, lastUserText, factualLang);
       const text = det && det.text && det.langOk !== false ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
       try { const fimgs = await factualImages(lastUserText, text, Date.now()+3000, messages); if (fimgs.length) send({ type:'images', images:fimgs, factual:true }); } catch(e) {}
       send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
@@ -887,7 +906,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
               send({ type: 'tool_end', tool: 'fetch_page', ok: false, summary: e.message, durationMs: Date.now()-ft0 });
             }
           }));
-          const det = extractiveAnswerDetailed(messages, q0, req.body?.lang);
+          const det = extractiveAnswerDetailed(messages, q0, factualLang);
           if (det && det.strong) {
             send({ type: 'thinking', label: 'Rasmlarini topyapman...' });
             const fimgs = await factualImages(q0, det.text, turnDeadline, messages, earlyImgSearch);
@@ -895,6 +914,17 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
             send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
             const text = cleanAnswer(det.text);
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(12); }
+            messages.push({ role:'assistant', content:text });
+            send({ type:'done', messages, executed });
+            return res.end();
+          }
+          if (continueOriginal) {
+            // Davom ettirish (faktik): AI sarflanmaydi — tayyor saytlardan
+            // olingan ma'lumot + rasmlar to'g'ridan-to'g'ri beriladi.
+            const fimgs3 = await factualImages(q0, det?.text || q0, turnDeadline, messages, earlyImgSearch);
+            if (fimgs3.length) send({ type: 'images', images: fimgs3, factual: true });
+            const text = det && det.text && det.langOk !== false ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
+            for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });
             send({ type:'done', messages, executed });
             return res.end();
@@ -970,7 +1000,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens: factualQ ? Math.min(maxTokens || 900, 900) : maxTokens, timeoutMs: turnDeadline ? Math.max(3000, turnDeadline - Date.now()) : undefined, deadlineAt: turnDeadline || undefined, noRetry: !!turnDeadline }));
         } catch (e) {
           // Manba topilgan, lekin barcha modellar 503/429: ekstraktiv javob beramiz
-          const ext = (e.status === 503 || e.status === 429 || e.unavailable || e.timeout) ? extractiveAnswer(messages, lastUserText, req.body?.lang) : null;
+          const ext = (e.status === 503 || e.status === 429 || e.unavailable || e.timeout) ? extractiveAnswer(messages, lastUserText, factualLang) : null;
           if (!ext) throw e;
           send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
           const text = cleanAnswer(ext);
@@ -1029,7 +1059,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         }
         let text = cleanAnswer(rawText || '') || '';
         if (!text || (isTrivialAnswer(text) && !executed.length && (factualQ || /\?/.test(lastUserText)))) {
-          const ext2 = factualQ ? extractiveAnswer(messages, lastUserText, req.body?.lang) : null;
+          const ext2 = factualQ ? extractiveAnswer(messages, lastUserText, factualLang) : null;
           text = ext2 || (factualQ ? "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring." : (executed.length ? 'Tayyor.' : "Kechirasiz, aniq javob topa olmadim. Savolni biroz aniqroq yozib qayta so'rang."));
         }
         const alreadySent = cleanAnswer(continuedText);
@@ -1194,4 +1224,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages, officialOgImages, dedupeImages, imageKey };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, dedupeImages, imageKey };
