@@ -571,7 +571,7 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
     case 'fetch_page': {
       const page = await fetchPage(a.url, null, { ms: ctx.fetchMs || 4000 });
       const cap = ctx.provider === 'groq' ? 520 : 6000; // JSON bilan jami ~700 belgi (Groq TPM)
-      return { data: { title: String(page.title || '').slice(0, 60), url: page.url, domain: page.domain, text: page.text.slice(0, cap), note: 'Shu matndan javob yoz, iqtibos qil. Qayta qidirma.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
+      return { data: { title: String(page.title || '').slice(0, 120), url: page.url, domain: page.domain, image: page.image || '', images: page.images || [], text: page.text.slice(0, cap), note: 'Shu matndan javob yoz, iqtibos qil. Qayta qidirma.' }, summary: `Sahifa o'qildi: ${page.domain}`, sources: [{ n: 0, title: page.title, url: page.url, domain: page.domain, snippet: page.text.slice(0, 200), source: 'Sahifa' }] };
     }
     default: throw new Error('Noma\'lum vosita: ' + name);
   }

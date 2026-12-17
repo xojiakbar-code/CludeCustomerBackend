@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search9-nocross-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search10-official-images-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -617,13 +617,42 @@ function filterFactualImages(imgs, query) {
     .sort((a,b)=> (b._name-a._name) || (b._portrait-a._portrait) || (b._hit-a._hit) || (a._vid-b._vid))
     .slice(0,4).map(({_hit,_vid,_name,_portrait,_hay,...rest})=>rest);
 }
-async function factualImages(question, answerText, deadline) {
+const OFFICIAL_IMG_DOMAINS = /(^|\.)(gov|kun|daryo|gazeta|qalampir|uza|zamon|president)\.uz$/i;
+function officialOgImages(messages, question, answerText) {
+  // Faqat joriy turnda ochilgan rasmiy maqolalarning og:image rasmlari
+  let lastUserIdx=-1; (messages||[]).forEach((m,i)=>{ if(m.role==='user') lastUserIdx=i; });
+  const query = factualImageQuery(question, answerText);
+  const norm=t=>String(t||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/['’`]/g,'');
+  const toks=norm(query).split(/\s+/).filter(w=>w.length>3 && !['shahar','tuman','hokimi'].includes(w));
+  const out=[];
+  for (const m of (messages||[]).slice(lastUserIdx+1)) {
+    if (m.role!=='tool' || m.name!=='fetch_page') continue;
+    const c=m.content||{}; if (!OFFICIAL_IMG_DOMAINS.test(c.domain||'')) continue;
+    const hay=norm((c.title||'')+' '+(c.text||'').slice(0,1500)+' '+(c.url||''));
+    const hits=toks.filter(t=>hay.includes(t.slice(0,Math.max(4,t.length-2)))).length;
+    if (toks.length && hits < Math.min(2,toks.length)) continue;
+    for (const url of (c.images?.length?c.images:[c.image]).filter(Boolean)) {
+      if (!/^https?:\/\//.test(url) || /logo|icon|avatar|placeholder/i.test(url) || out.some(x=>x.url===url)) continue;
+      const titleHits=toks.filter(t=>norm(c.title||'').includes(t.slice(0,Math.max(4,t.length-2)))).length; out.push({ url, thumb:url, title:(c.title||query).slice(0,90), source:c.domain, page:c.url||'', factual:true, official:true, _score:titleHits*3+hits+(c.domain==='gov.uz'?0:2) });
+    }
+  }
+  return out.sort((a,b)=>b._score-a._score).slice(0,4).map(({_score,...rest})=>rest);
+}
+async function factualImages(question, answerText, deadline, messages) {
   try {
     const query = factualImageQuery(question, answerText);
-    if (!query || (deadline && deadline-Date.now()<2500)) return [];
-    const imgs = await Promise.race([searchImages(query, 6), new Promise(r=>setTimeout(()=>r([]), Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500))))]);
-    return filterFactualImages(imgs, query);
-  } catch(e) { return []; }
+    if (!query) return [];
+    const og = officialOgImages(messages, question, answerText);
+    if (og.length >= 3) return og;
+    if (deadline && deadline-Date.now()<2500) return og;
+    const imgs = await Promise.race([searchImages(query, 8), new Promise(r=>setTimeout(()=>r([]), Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500))))]);
+    // Rasm qidiruvidan ham faqat rasmiy domenlar (gov/kun/daryo/gazeta/qalampir/uza)
+    const official = (imgs||[]).filter(im => OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.page||im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()) || OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()));
+    const filtered = filterFactualImages(official, query);
+    const merged=[...og];
+    for (const im of filtered) if (!merged.some(x=>x.url===im.url)) merged.push(im);
+    return merged.slice(0,4);
+  } catch(e) { return officialOgImages(messages, question, answerText); }
 }
 
 function extractiveAnswer(messages, question) { const d = extractiveAnswerDetailed(messages, question); return d ? d.text : null; }
@@ -702,7 +731,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           const det = extractiveAnswerDetailed(messages, q0);
           if (det && det.strong) {
             send({ type: 'thinking', label: 'Rasmlarini topyapman...' });
-            const fimgs = await factualImages(q0, det.text, turnDeadline);
+            const fimgs = await factualImages(q0, det.text, turnDeadline, messages);
             if (fimgs.length) send({ type: 'images', images: fimgs, factual: true }); // hotlink, R2 yo'q
             send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
             const text = cleanAnswer(det.text);
@@ -712,7 +741,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
             return res.end();
           }
           if (turnDeadline - Date.now() < 4500) {
-            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline + 3000); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
+            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline + 3000, messages); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
             const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });
@@ -978,4 +1007,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages, officialOgImages };

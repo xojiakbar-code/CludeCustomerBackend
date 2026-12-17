@@ -21,3 +21,10 @@ test('no cross contamination + school image dropped',()=>{
  const imgs=_test.filterFactualImages([{url:'https://a.uz/s.jpg',title:'Buloqboshi ixtisoslashtirilgan maktabi jamoasi'},{url:'https://b.uz/p.jpg',title:"Furqatbek Bo'taxonov Buloqboshi hokimi",width:600,height:800}],"Furqatbek Bo'taxonov buloqboshi");
  assert.equal(imgs.length,1); assert.match(imgs[0].title,/Furqatbek/);
 });
+test('official og images current turn only',()=>{
+ const msgs=[{role:'user',content:'xonaobod'},{role:'tool',name:'fetch_page',content:{domain:'kun.uz',title:'Elyorbek Abdurahmonov',url:'https://kun.uz/a',image:'https://storage.kun.uz/x.jpg',text:'Elyorbek Abdurahmonov Xonobod'}},
+ {role:'user',content:'buloqboshi hokimi kim'},{role:'tool',name:'fetch_page',content:{domain:'kun.uz',title:"Furqatbek Bo'taxonov Buloqboshi",url:'https://kun.uz/b',image:'https://storage.kun.uz/f.jpg',text:"Furqatbek Bo'taxonov Buloqboshi hokimi"}},
+ {role:'tool',name:'fetch_page',content:{domain:'example.com',title:"Furqatbek Bo'taxonov",url:'https://example.com',image:'https://example.com/x.jpg',text:"Furqatbek Bo'taxonov Buloqboshi"}}];
+ const out=_test.officialOgImages(msgs,'buloqboshi tumani hokimi kim',"Furqatbek Bo'taxonov tayinlandi");
+ assert.equal(out.length,1); assert.match(out[0].url,/storage\.kun/);
+});

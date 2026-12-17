@@ -324,12 +324,22 @@ async function fetchPage(url, fetchImpl, opts={}) {
   const html = await fetchText(u.href, fetchImpl, {}, opts.ms||5000, opts.debug, 'fetchPage');
   if (!html) throw new Error('Sahifani ochib bo\'lmadi: ' + u.hostname);
   const title = stripTags((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
+  // Rasmiy maqola rasmi: og:image / twitter:image / article img (hotlink, saqlanmaydi)
+  const abs = x => { try { return new URL(decodeEntities(x), u.href).href; } catch(e){ return ''; } };
+  const metaImg = key => { const m = html.match(new RegExp('<meta[^>]+(?:property|name)=["\']' + key + '["\'][^>]*>', 'i')); const c = m && m[0].match(/content=["']([^"']+)["']/i); return c ? abs(c[1]) : ''; };
+  const imgs = [];
+  for (const key of ['og:image','og:image:url','twitter:image','twitter:image:src']) { const v = metaImg(key); if (v && /^https?:/.test(v) && !imgs.includes(v)) imgs.push(v); }
+  for (const m of html.matchAll(/<img[^>]+src=["']([^"']+)["'][^>]*>/gi)) {
+    const v = abs(m[1]); if (!/^https?:/.test(v) || /logo|icon|avatar|sprite|placeholder|1x1|pixel/i.test(v)) continue;
+    const w = +(m[0].match(/width=["']?(\d+)/i)||[])[1] || 0; if (w && w < 300) continue;
+    if (!imgs.includes(v)) imgs.push(v); if (imgs.length >= 4) break;
+  }
   const main = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<nav[\s\S]*?<\/nav>/gi, ' ').replace(/<header[\s\S]*?<\/header>/gi, ' ')
     .replace(/<footer[\s\S]*?<\/footer>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
   const text = stripTags(main).slice(0, 6000);
-  return { title: title.slice(0, 160), url: u.href, domain: domainOf(u.href), text };
+  return { title: title.slice(0, 160), url: u.href, domain: domainOf(u.href), text, image: imgs[0] || '', images: imgs.slice(0,4) };
 }
 
 module.exports = { webSearch, fetchPage, webVariants, fixUzTypos, ddgSearch, ddgHtmlSearch, bingSearch, bingRssSearch, directSiteSearch, braveSearch, yandexSearch, wikiSearch, stripTags };
