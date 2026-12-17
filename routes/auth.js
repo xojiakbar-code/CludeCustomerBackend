@@ -4,7 +4,7 @@
 // ============================================================
 
 const ex = require('ex' + 'press');
-const { safeWrite } = require('../utils/safeWrite');
+const { safeWrite, isMissingColumnError } = require('../utils/safeWrite');
 const router = ex.Router();
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
@@ -33,6 +33,51 @@ function pick(obj, ...names) {
     return undefined;
 }
 function rowId(row) { return pick(row, 'id', '_id'); }
+
+// Profil rasmi: admincustomers.avatar ustuni bo'lsa o'sha yerda,
+// bo'lmasa telegramsettings.profileAvatar JSON ichida (fallback).
+function avatarOf(user) {
+    if (!user) return null;
+    if (user.avatar) return user.avatar;
+    const s = pick(user, 'telegramsettings', 'telegramSettings') || {};
+    return (s && typeof s === 'object' && s.profileAvatar) || null;
+}
+
+// telegramsettings.profileAvatar ni yozish/o'chirish (yangi o'qib merge —
+// boshqa sozlamalar/sessiyalar bosib ketilmasin)
+async function writeProfileAvatarFallback(userId, url) {
+    const fresh = await getUserById(userId);
+    let s = (fresh && pick(fresh, 'telegramsettings', 'telegramSettings')) || {};
+    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
+    if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
+    const next = { ...s };
+    if (url) next.profileAvatar = url; else delete next.profileAvatar;
+    const { error } = await supabase
+        .from('admincustomers')
+        .update({ telegramsettings: next, updatedat: new Date().toISOString() })
+        .eq('id', String(userId));
+    if (error) throw error;
+}
+
+// Avatar URL ni saqlash: avval avatar ustuni, ustun yo'q bo'lsa fallback JSON.
+// Ustunga yozilsa eski fallback qiymat tozalanadi (o'chirilganda qaytib chiqmasin).
+async function storeAvatar(userId, url, currentUser) {
+    const { error } = await supabase
+        .from('admincustomers')
+        .update({ avatar: url, updatedat: new Date().toISOString() })
+        .eq('id', String(userId));
+    if (!error) {
+        const s = (currentUser && pick(currentUser, 'telegramsettings', 'telegramSettings')) || {};
+        if (s && typeof s === 'object' && s.profileAvatar) {
+            try { await writeProfileAvatarFallback(userId, null); }
+            catch (e) { console.warn('profileAvatar fallback tozalash:', e.message); }
+        }
+        return 'column';
+    }
+    if (!isMissingColumnError(error)) throw error;
+    await writeProfileAvatarFallback(userId, url);
+    return 'fallback';
+}
 
 // Bitta userni topish — id bo'yicha
 async function getUserById(userId) {
@@ -64,7 +109,7 @@ function outUser(user) {
         schoolname: pick(user, 'schoolname', 'schoolName', 'school_name', 'centername', 'centerName', 'center_name', 'organizationname', 'organizationName', 'companyname', 'companyName') || '',
         language: user.language || 'uz',
         theme: user.theme || 'auto',
-        avatar: user.avatar || null,
+        avatar: avatarOf(user),
         brandName: pick(user, 'brandname', 'brandName') === 'Clude CRM' ? 'CludeCRM' : (pick(user, 'brandname', 'brandName') || 'CludeCRM'),
         brandname: pick(user, 'brandname', 'brandName') === 'Clude CRM' ? 'CludeCRM' : (pick(user, 'brandname', 'brandName') || 'CludeCRM'),
         logo: user.logo || null
@@ -276,6 +321,72 @@ router.delete('/logo', authAdminCustomer, async (req, res) => {
 
         res.json({ success: true, message: 'Logo o\'chirildi!' });
     } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// POST /api/auth/avatar — profil rasmi yuklash (R2)
+// ─────────────────────────────────────────────────────────────
+router.post('/avatar', authAdminCustomer, uploadLimiter, upload.single('avatar'), async (req, res) => {
+    let uploadedUrl = null;
+    try {
+        if (!isR2Configured()) return res.status(503).json({ success: false, message: 'R2 ulanmagan!' });
+        if (!req.file) return res.status(400).json({ success: false, message: 'Rasm yuklanmadi!' });
+
+        const allowedTypes = [
+            'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif',
+            'video/mp4', 'video/webm'
+        ];
+        if (!allowedTypes.includes(req.file.mimetype)) {
+            return res.status(400).json({ success: false, message: 'Faqat JPEG, PNG, WEBP, GIF yoki MP4/WEBM!' });
+        }
+
+        const user = await getUserById(req.userId);
+        const oldAvatar = avatarOf(user);
+
+        const { publicUrl } = await processAndUploadAvatar(req.file.buffer, 'profile', req.userId, req.file.mimetype);
+        uploadedUrl = publicUrl;
+
+        await storeAvatar(req.userId, publicUrl, user);
+
+        if (oldAvatar && oldAvatar !== publicUrl) {
+            const oldKey = extractKeyFromUrl(oldAvatar);
+            if (oldKey) { try { await deleteFromR2(oldKey); } catch (e) { console.warn('Eski profil rasmi R2:', e.message); } }
+        }
+
+        const updatedUser = await getUserById(req.userId);
+        res.json({ success: true, message: 'Profil rasmi yuklandi!', avatar: publicUrl, user: outUser(updatedUser) });
+    } catch (error) {
+        // Saqlash muvaffaqiyatsiz bo'lsa yangi fayl R2 da yetim qolmasin
+        if (uploadedUrl) {
+            const key = extractKeyFromUrl(uploadedUrl);
+            if (key) { try { await deleteFromR2(key); } catch (e) { /* jim */ } }
+        }
+        console.error('❌ Avatar upload:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// DELETE /api/auth/avatar — profil rasmini o'chirish
+// ─────────────────────────────────────────────────────────────
+router.delete('/avatar', authAdminCustomer, async (req, res) => {
+    try {
+        const user = await getUserById(req.userId);
+        const oldAvatar = avatarOf(user);
+
+        await storeAvatar(req.userId, null, user);
+
+        if (oldAvatar) {
+            const key = extractKeyFromUrl(oldAvatar);
+            if (key) { try { await deleteFromR2(key); } catch (e) { console.warn('Profil rasmi R2:', e.message); } }
+        }
+
+        const updatedUser = await getUserById(req.userId);
+        res.json({ success: true, message: "Profil rasmi o'chirildi!", avatar: null, user: outUser(updatedUser) });
+    } catch (error) {
+        console.error('❌ Avatar delete:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 });
