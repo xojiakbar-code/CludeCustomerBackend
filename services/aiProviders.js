@@ -115,16 +115,16 @@ function parseRetryAfter(text, headers) {
 function providerError(provider, status, text, headers) {
   return new ProviderError(friendlyError(provider, status, text), status, (status === 429 || status === 503) ? parseRetryAfter(text, headers) : null, { toolValidation: status === 400 && isToolValidationText(text), unavailable: isUnavailable(status, text) });
 }
-async function postJson(url, headers, body, fetchImpl) {
+async function postJson(url, headers, body, fetchImpl, timeoutMs = 60000) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 60000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await (fetchImpl || fetch)(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: ctrl.signal });
     const text = await res.text();
     let json = null; try { json = JSON.parse(text); } catch (e) {}
     return { status: res.status, json, text, headers: res.headers };
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error("AI javobi 60 soniyada kelmadi. Qayta urining.");
+    if (e.name === 'AbortError') { const te = new Error("AI javobi " + Math.round(timeoutMs/1000) + " soniyada kelmadi. Qayta urining."); te.timeout = true; throw te; }
     throw new Error('AI xizmatiga ulanib bo\'lmadi: ' + e.message);
   } finally { clearTimeout(timer); }
 }
@@ -140,7 +140,7 @@ function cleanSchema(s) {
   return out;
 }
 
-async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens }) {
+async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens , timeoutMs}) {
   const contents = messages.map(m => {
     if (m.role === 'tool') return { role: 'user', parts: [{ functionResponse: { name: m.name, response: { result: m.content } } }] };
     if (m.role === 'assistant' && m.toolCalls?.length) return { role: 'model', parts: [...(m.content ? [{ text: m.content }] : []), ...m.toolCalls.map(c => ({ functionCall: { name: c.name, args: c.args || {} } }))] };
@@ -155,7 +155,7 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl, maxT
   };
   if (tools?.length) body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }];
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl);
+  const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl, timeoutMs);
   if (status !== 200 || !json) throw providerError('gemini', status, text, headers);
   const parts = json.candidates?.[0]?.content?.parts || [];
   const textOut = parts.filter(p => p.text).map(p => p.text).join('');
@@ -164,7 +164,7 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl, maxT
   return { text: textOut, toolCalls, finishReason, truncated: finishReason === 'MAX_TOKENS' };
 }
 
-async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl, provider, maxTokens }) {
+async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl, provider, maxTokens , timeoutMs}) {
   const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : provider === 'minimax' ? 'https://api.minimax.io/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const msgs = [{ role: 'system', content: system }];
   for (const m of messages) {
@@ -177,7 +177,7 @@ async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl
   if (provider === 'minimax') body.reasoning_effort = 'low';
   if (tools?.length) { body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })); body.tool_choice = 'auto'; }
   // parallel tool calls yoqilgan: reja + bir nechta amal bitta raundda keladi (token tejaladi)
-  const { status, json, text, headers } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl);
+  const { status, json, text, headers } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl, timeoutMs);
   if (status !== 200 || !json) throw providerError(provider, status, text, null);
   const msg = json.choices?.[0]?.message || {};
   const toolCalls = (msg.tool_calls || []).map((c, i) => { let args = {}; const raw = c.function?.arguments; if (raw && typeof raw === 'object') args = raw; else { try { args = JSON.parse(raw || '{}'); } catch (e) {} } return { id: c.id || ('tc' + Date.now() + '_' + i), name: c.function?.name, args }; }).filter(c => c.name);
@@ -185,7 +185,7 @@ async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl
   return { text: msg.content || '', toolCalls, finishReason, truncated: finishReason === 'length' };
 }
 
-async function callAnthropic({ model, key, system, messages, tools, fetchImpl, maxTokens }) {
+async function callAnthropic({ model, key, system, messages, tools, fetchImpl, maxTokens , timeoutMs}) {
   const msgs = [];
   for (const m of messages) {
     if (m.role === 'tool') msgs.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: m.toolCallId, content: JSON.stringify(m.content) }] });
@@ -195,7 +195,7 @@ async function callAnthropic({ model, key, system, messages, tools, fetchImpl, m
   }
   const body = { model, max_tokens: maxTokens || 1500, system, messages: msgs };
   if (tools?.length) body.tools = tools.map(t => ({ name: t.name, description: t.description, input_schema: t.schema }));
-  const { status, json, text, headers } = await postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body, fetchImpl);
+  const { status, json, text, headers } = await postJson('https://api.anthropic.com/v1/messages', { 'x-api-key': key, 'anthropic-version': '2023-06-01' }, body, fetchImpl, timeoutMs);
   if (status !== 200 || !json) throw providerError('anthropic', status, text, headers);
   const blocks = json.content || [];
   return {
@@ -320,19 +320,25 @@ async function callProvider(opts) {
   return fn({ ...opts, key: cleanKey(opts.key), model: normalizeModel(opts.provider, opts.model) });
 }
 const GEMINI_FALLBACKS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
-async function testProvider({ provider, model, key, fetchImpl, sleepImpl }) {
+async function testProvider({ provider, model, key, fetchImpl, sleepImpl, budgetMs = 15000 }) {
+  // LB timeoutidan oldin tugashi shart: umumiy byudjet 15s, har urinish <=6s
   const sleep = sleepImpl || (ms => new Promise(r => setTimeout(r, ms)));
   const models = provider === 'gemini' ? [...new Set([normalizeModel(provider, model), ...GEMINI_FALLBACKS])] : [normalizeModel(provider, model)];
+  const deadline = Date.now() + budgetMs;
   let lastErr = null;
   for (let mi = 0; mi < models.length; mi++) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const attempts = mi === 0 ? 2 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const remaining = deadline - Date.now();
+      if (remaining < 1500) throw lastErr || new ProviderError("Model hozir band (503) \u2014 talab yuqori. Kalitda muammo yo'q, birozdan keyin qayta urining.", 503, null, { unavailable: true });
       try {
-        const r = await callProvider({ provider, model: models[mi], key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [], fetchImpl });
+        const r = await callProvider({ provider, model: models[mi], key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [], fetchImpl, timeoutMs: Math.min(6000, remaining), maxTokens: 16 });
         return { ok: true, sample: (r.text || '').slice(0, 60), modelUsed: models[mi], fallback: mi > 0 };
       } catch (e) {
+        if (e.timeout) e = new ProviderError("Model hozir band (503) \u2014 javob sekin kelyapti. Kalitda muammo yo'q, birozdan keyin qayta urining.", 503, null, { unavailable: true });
         lastErr = e;
         if (!(e.unavailable || e.status === 503)) throw e;
-        if (attempt === 0) await sleep(Math.min(8000, Math.max(1500, (e.retryAfterSec || 2) * 1000)));
+        if (attempt === 0 && attempts > 1) await sleep(Math.min(1500, Math.max(500, (e.retryAfterSec || 1) * 1000)));
       }
     }
   }
@@ -341,14 +347,14 @@ async function testProvider({ provider, model, key, fetchImpl, sleepImpl }) {
 const NON_CHAT = /whisper|tts|guard|embed|image|dall-e|audio|moderation|transcri|orpheus|playai|prompt-guard|compound|aqa|veo|imagen|lyria|robotics|computer-use/i;
 async function getJson(url, headers, fetchImpl) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 30000);
+  const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
     const res = await (fetchImpl || fetch)(url, { headers, signal: ctrl.signal });
     const text = await res.text();
     let json = null; try { json = JSON.parse(text); } catch (e) {}
     return { status: res.status, json, text };
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error("Modellar ro'yxati 30 soniyada kelmadi. Qayta urining.");
+    if (e.name === 'AbortError') throw new Error("Modellar ro'yxati 12 soniyada kelmadi. Qayta urining.");
     throw new Error('AI xizmatiga ulanib bo\'lmadi: ' + e.message);
   } finally { clearTimeout(timer); }
 }
