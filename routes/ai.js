@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search19-pavel-images-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search20-factual-extras-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -591,11 +591,15 @@ function extractiveAnswerDetailed(messages, question, lang) {
   }
   const sentences = [];
   for (const ch of chunks) {
-    let sentIdx=0; for (const raw of String(ch.text).replace(/\b(Inc|Corp|Ltd|Mr|Mrs|Dr|St|U\.S|U\.K)\.\s+/g, '$1\u0001').split(/(?<=[.!?])\s+|\n+/)) {
+    let sentIdx=0; for (const raw of String(ch.text).replace(/\b(Inc|Corp|Ltd|Mr|Mrs|Dr|St|U\.S|U\.K)\.\s+/g, '$1\u0001').replace(/(англ|род|др|им|гг)\.\s+/g, '$1\u0001').split(/(?<=[.!?])\s+|\n+/)) {
       const t = raw.replace(/\u0001/g, '. ').replace(/\s+/g, ' ').trim().replace(/^(Early life|Career|Personal life|Biography|History|Overview)\s+/i, '');
       if (t.length < 25 || t.length > 320 || /['’]$/.test(t)) continue;
       if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
       if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond|\bvs\.?\b|oktagondagi jang/i.test(t)) continue; // disambiguation axlati
+      // Sahifa "qobig'i" va meta gaplar javob emas (who is Bill Gates:
+      // "Jump to content From Wikipedia..." ; Alisher Navoiy: "Bu maqola...")
+      if (/jump to content|from wikipedia|free encyclopedia|this article is about|for other people|bu maqola\b.*\bhaqida|given name|see also|external links/i.test(t)) continue;
+      if (((t.match(/\(/g)||[]).length - (t.match(/\)/g)||[]).length) > 1) continue; // uzilgan qavsli parcha
       if (!isUzOfficialQuery(question) && /hibsga olingan|hibsga olindi|ayblanib|arrested|charged with|bu kitob|kitob .*bag'ishlangan|intervyular asosida/i.test(t)) continue; // shaxs intro emas: hibs/kitob gapi javob boshi bo'lmaydi
       const nt = norm(t);
       const wordHit = k => nt.includes(k) || nt.split(/\s+/).some(w => w.length > k.length && w.startsWith(k)); // zuck -> zuckerberg
@@ -634,6 +638,10 @@ function extractiveAnswerDetailed(messages, question, lang) {
         if (qn.includes(w)) continue;
         score -= 5;
       }
+      // Ta'rif gapi ("X — ... shahar/kompaniya/shoir") voqea gapidan ustun
+      // (Samarqand qayerda -> sammit gapi emas, shahar ta'rifi chiqadi)
+      if (/[—–-]/.test(t.slice(0,90)) && /(shahar|viloyat|kompaniya|shoir|tadbirkor|ishbilarmon|arbob|davlat|soha|tizim|dastur|platforma|sarkarda|olim|yozuvchi|aktyor|qo'shiqchi)/i.test(t)) score += 6;
+      if (/sammit|yig'ilish|tashrif buyurdi|uchrashuv bo'lib/i.test(t) && !/sammit/i.test(String(question||''))) score -= 8;
       if (sentIdx===0 && /wikipedia/.test(ch.domain||'')) score += 12; sentIdx++;
       if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title, domain: ch.domain||'', wrongLang: sl.wrong });
     }
@@ -683,16 +691,51 @@ function extractiveAnswerDetailed(messages, question, lang) {
       let when = born[1]; const mm = when.match(/([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})/);
       if (mm && targetLang==='uz') when = mm[3] + '-yil ' + mm[2] + '-' + (MONTHS[mm[1].toLowerCase()]||mm[1].toLowerCase()) + 'da';
       bornLine = LBL.born + ': ' + when + (born[2] ? ', ' + born[2].replace(/\s+/g,' ').trim() : '') + ' [' + citeOf(/born|tug'ilgan/i) + '].';
-      if (!/Tug'ilgan:|Родился:|Born:/.test(text)) text += '\n\n' + bornLine;
+      // Introda tug'ilgan sana allaqachon bo'lsa takror qator qo'yilmaydi
+      const bornYear = (when.match(/\d{4}/) || [])[0];
+      if (!/Tug'ilgan:|Родился:|Born:/.test(text) && !(bornYear && text.includes(bornYear) && /tug'ilgan|tugilgan|born|родил/i.test(text))) text += '\n\n' + bornLine;
     }
     const roles = [];
+    const leadName = (text.match(/^([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})/) || [])[1] || '';
     for (const m of all.matchAll(/(co-?found(?:ed|er of)|found(?:ed|er of)|chairman(?: and chief executive officer)? of|chief executive officer of|CEO of|asoschisi|rahbari)\s+(?:the\s+(?:[a-z]+\s+){0,4})?([A-Z][A-Za-z0-9&'-]*(?:\s+(?:and\s+(?:its\s+parent\s+company\s+)?)?[A-Z][A-Za-z0-9&'-]*){0,4})/g)) {
       let comp = m[2].replace(/\s+(?:in|and|the|a|an)$/i,'').trim(); comp = comp.replace(/\s+and\s+its\s+parent\s+company\s+/i, ', ').replace(/\s+(Spouse|Children|Education|Alma|Occupation|Title|Known)$/,'').trim();
-      comp=comp.replace(/\s+[A-Z][a-z']+(?:ga|qa)$/,'').trim(); if (/^(Telegram|VKontakte|Facebook|Instagram|WhatsApp|SpaceX|Tesla|Meta Platforms)$/i.test(comp) || (comp.length>2 && !/Durov|Musk|Zuckerberg/.test(comp))) { if(!roles.some(r=>r.toLowerCase()===comp.toLowerCase())) roles.push(comp); }
+      comp = comp.replace(/\s+(Founder|Chairman|CEO|President)$/i,'').trim(); // "Amazon Founder" -> Amazon
+      comp=comp.replace(/\s+[A-Z][a-z']+(?:ga|qa)$/,'').trim();
+      // Axlat: "Organization" (Mirziyoyev), shaxsning o'z ismi (Nyuton),
+      // savoldagi so'zlar — kompaniya/rol emas
+      if (/^(organization|company|corporation|group|founder|chairman|ceo|president|the|a|an)$/i.test(comp)) continue;
+      if (leadName && norm(comp) === norm(leadName)) continue;
+      if (/^(Telegram|VKontakte|Facebook|Instagram|WhatsApp|SpaceX|Tesla|Meta Platforms)$/i.test(comp) || (comp.length>2 && !/Durov|Musk|Zuckerberg/.test(comp))) { if(!roles.some(r=>r.toLowerCase()===comp.toLowerCase() || comp.toLowerCase().startsWith(r.toLowerCase()+' ') || r.toLowerCase().startsWith(comp.toLowerCase()+' '))) roles.push(comp); }
       if (roles.length>=5) break;
     }
     const rolesLine = roles.length ? LBL.roles + ': ' + roles.join(', ') + ' [' + citeOf(/co-?found|chairman|chief executive|asoschi/i) + '].' : '';
     if (rolesLine && !/Kompaniyalari|Компании|Companies/.test(text)) text += '\n\n' + rolesLine;
+    // Savol aynan asoschi/aholi bo'lsa javobda shu fakt bo'lishi shart:
+    // "Google kim asos solgan" -> asoschilar, "Buxoro aholisi qancha" -> son
+    const qLow = String(question || '').toLowerCase();
+    let founderLine = '', popLine = '';
+    if (/asos sol|asoschi|yaratgan|yaratuvchisi|founded|founder|основател|создател/.test(qLow)) {
+      const NAME = "[A-Z][a-z']+(?:\\s+[A-Z][a-z']+){1,2}";
+      const fm = all.match(new RegExp('[Ff]ounders?\\s+(' + NAME + '(?:,?\\s+(?:and\\s+)?' + NAME + ')?)'))
+        || all.match(new RegExp('[Ff]ounded by\\s+(' + NAME + '(?:\\s+and\\s+' + NAME + ')?)'))
+        || all.match(new RegExp('(' + NAME + '(?:\\s+va\\s+' + NAME + ')?)\\s+tomonidan\\s+(?:tashkil etilgan|asos solingan|yaratildi|o.ylab topilgan|ishlab chiqilgan)'))
+        || all.match(new RegExp('asoschilari?\\s*[:—-]\\s*(' + NAME + '(?:\\s+va\\s+' + NAME + ')?)', 'i'));
+      if (fm && !text.includes(fm[1].split(/\s+/)[0])) {
+        const lbl = { uz: 'Asoschisi', ru: 'Основатель', en: 'Founder' }[targetLang];
+        founderLine = lbl + ': ' + fm[1].replace(/\s+/g,' ').trim() + ' [' + citeOf(/found|asoschi|tomonidan/i) + '].';
+        text += '\n\n' + founderLine;
+      }
+    }
+    if (/aholisi|aholi soni|population|население/.test(qLow)) {
+      const pm = all.match(/(?:aholisi|aholi soni)[^0-9]{0,40}([\d][\d\s.,]*\d(?:\s*(?:ming|mln|million))?(?:\s*kishi)?)/i)
+        || all.match(/[Pp]opulation[^0-9]{0,30}([\d][\d,]{3,})/)
+        || all.match(/население[^0-9]{0,30}([\d][\d\s]{3,})/i);
+      if (pm && !text.includes(pm[1].trim().slice(0,6))) {
+        const lbl = { uz: 'Aholisi', ru: 'Население', en: 'Population' }[targetLang];
+        popLine = lbl + ': ' + pm[1].replace(/\s+/g,' ').trim() + ' [' + citeOf(/aholi|population|население/i) + '].';
+        text += '\n\n' + popLine;
+      }
+    }
     if (best.wrongLang || best.title) {
       // Faqat inglizcha manba bo'lsa: inglizcha gap o'rniga o'zbekcha profil
       // (ism + tug'ilgan + kompaniya) yig'iladi; bo'lmasa kuchsiz -> model tarjima qiladi
@@ -855,12 +898,19 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const useGrounding = provider === 'gemini' && (isFactualText(lt0) || lastUserText.includes('?'))
       && !/qarz|hisobot|daromad|davomat|to'lov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm|kod|code|qo'sh|o'chir|tahrir/.test(lt0)
       && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
-    let groundingTried = false, groundedSources = [], serverSearched = false;
+    let groundingTried = false, groundedSources = [], serverSearched = false, factualSources = [], factualEarlyImages = null, factualExtrasSent = false;
     const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
     // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
     const turnStart = Date.now();
     const turnDeadline = factualQ ? turnStart + 15000 : null; // qattiq budjet 15s
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
+    // Faktik javob qaysi yo'ldan chiqsa ham (ekstraktiv/model/grounding/xato)
+    // manbalar + rasmlar majburiy yuboriladi (frontend dedupe qiladi).
+    const emitFactualExtras = async (answerText) => {
+      if (!factualQ || factualExtrasSent) return; factualExtrasSent = true;
+      if (factualSources.length) send({ type: 'sources', sources: factualSources });
+      try { const fimgs = await factualImages(lastUserText, answerText || lastUserText, Date.now() + 3500, messages, factualEarlyImages); if (fimgs.length) send({ type: 'images', images: fimgs, factual: true }); } catch (e) {}
+    };
 
     const emitFactualDeadline = async () => {
       const det = extractiveAnswerDetailed(messages, lastUserText, factualLang);
@@ -887,11 +937,11 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: isUzOfficialQuery(q0) ? 'Kun.uz / Gazeta.uz / Daryo.uz / Gov.uz / Bing' : 'Wikipedia / Bing / DuckDuckGo', args: { query: q0.slice(0,120) } });
         const fbId = 'srv' + Date.now();
         // Rasmlar qidiruv/sahifa o'qish bilan PARALLEL (deadline'da rasmsiz qolmaslik uchun)
-        const earlyImgSearch = searchImages(factualImageQuery(q0, ''), 8).catch(()=>[]);
+        const earlyImgSearch = searchImages(factualImageQuery(q0, ''), 8).catch(()=>[]); factualEarlyImages = earlyImgSearch;
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: q0, count: 6 } }] });
         try {
           const out = await execute(req.userId, 'web_search', { query: q0, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: 7000, onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
-          if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+          if (out.sources?.length) { factualSources = out.sources; send({ type: 'sources', sources: out.sources }); }
           send({ type: 'tool_end', tool: 'web_search', ok: true, summary: out.summary, durationMs: Date.now()-t0 });
           executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: out.summary, ok: true });
           messages.push({ role: 'tool', toolCallId: fbId, name: 'web_search', content: out.data });
@@ -965,7 +1015,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
             if (g.r.sources?.length && g.r.text && !isTrivialAnswer(g.r.text)) {
               r = g.r; groundedSources = g.r.sources;
               turnState.searches.push({ query: (g.r.searchQueries || [])[0] || lastUserText, count: groundedSources.length });
-              send({ type: 'sources', sources: groundedSources });
+              factualSources = groundedSources; send({ type: 'sources', sources: groundedSources });
               send({ type: 'tool_end', tool: 'web_search', ok: true, summary: groundedSources.length + ' ta manba topildi (Google Search, ' + gModels[gi] + ')', durationMs: Date.now() - t0 });
               executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: groundedSources.length + ' ta manba topildi (Google Search)', ok: true });
               break;
@@ -985,7 +1035,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: fixUzTypos(lastUserText), count: 6 } }] });
           try {
             const out = await execute(req.userId, 'web_search', { query: fixUzTypos(lastUserText), count: 6 }, { provider, key, turn: turnState, searchBudgetMs: Math.max(3000, Math.min(8000, (turnDeadline || Date.now()+11000) - Date.now() - 5000)), onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
-            if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+            if (out.sources?.length) { factualSources = out.sources; send({ type: 'sources', sources: out.sources }); }
             send({ type: 'tool_end', tool: 'web_search', ok: true, summary: out.summary, durationMs: Date.now() - fbT0 });
             executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: out.summary, ok: true });
             messages.push({ role: 'tool', toolCallId: fbId, name: 'web_search', content: out.data });
@@ -1004,6 +1054,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           // Manba topilgan, lekin barcha modellar 503/429: ekstraktiv javob beramiz
           const ext = (e.status === 503 || e.status === 429 || e.unavailable || e.timeout) ? extractiveAnswer(messages, lastUserText, factualLang) : null;
           if (!ext) throw e;
+          await emitFactualExtras(ext);
           send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
           const text = cleanAnswer(ext);
           for (let i = 0; i < text.length; i += 40) { send({ type: 'text', delta: text.slice(i, i + 40) }); await sleep(12); }
@@ -1064,6 +1115,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           const ext2 = factualQ ? extractiveAnswer(messages, lastUserText, factualLang) : null;
           text = ext2 || (factualQ ? "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring." : (executed.length ? 'Tayyor.' : "Kechirasiz, aniq javob topa olmadim. Savolni biroz aniqroq yozib qayta so'rang."));
         }
+        await emitFactualExtras(text);
         const alreadySent = cleanAnswer(continuedText);
         const rest = text.startsWith(alreadySent) ? text.slice(alreadySent.length) : text;
         for (let i = 0; i < rest.length; i += 40) { send({ type: 'text', delta: rest.slice(i, i + 40) }); await sleep(12); }
@@ -1110,7 +1162,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           const out = await execute(req.userId, call.name, call.args, { provider, key, turn: turnState, searchBudgetMs: turnDeadline ? Math.max(3000, Math.min(6000, turnDeadline - Date.now() - 4500)) : 8000, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
           if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
           if (out.chart) send({ type: 'chart', chart: out.chart });
-          if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+          if (out.sources?.length) { factualSources = out.sources; send({ type: 'sources', sources: out.sources }); }
           send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
           executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
           if (call.name === 'chart_data') chartDataDone = true;
@@ -1129,7 +1181,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           try {
             const out = await execute(req.userId, call.name, call.args, { provider, key, turn: turnState, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
             if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
-            if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+            if (out.sources?.length) { factualSources = out.sources; send({ type: 'sources', sources: out.sources }); }
             send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
             executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
             messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });
@@ -1205,7 +1257,7 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
       try {
         const out = await execute(req.userId, act.name, act.args, ctx);
         if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
-        if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+        if (out.sources?.length) { factualSources = out.sources; send({ type: 'sources', sources: out.sources }); }
         send({ type: 'tool_end', tool: act.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
         executed.push({ tool: act.name, label: tool?.label || act.name, summary: out.summary, ok: true });
         content = out.data;
