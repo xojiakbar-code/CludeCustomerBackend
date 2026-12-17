@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search6-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search7-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -544,11 +544,19 @@ function extractiveAnswerDetailed(messages, question) {
     }
   }
   if (!chunks.length) return null;
+  // Gov.uz rahbariyat: "Abdurahmonov Elyorbek Inomidinovich Xonobod shahar hokimi Vazifalari..."
+  for (const ch of chunks) {
+    const gm = String(ch.text).match(/([A-Z][a-z']+\s+[A-Z][a-z']+\s+[A-Z][a-z']+)\s+([A-Z][a-z']+\s+(?:shahar|tuman)\s+hokimi)\b/);
+    if (gm && !/o'rinbosar|yordamchi|maslahatchi/i.test(String(ch.text).slice(gm.index, gm.index + 160))) {
+      return { text: gm[2] + ' — ' + gm[1] + ' [' + ch.cite + '].', score: 12, strong: true };
+    }
+  }
   const sentences = [];
   for (const ch of chunks) {
     for (const raw of String(ch.text).split(/(?<=[.!?])\s+|\n+/)) {
       const t = raw.replace(/\s+/g, ' ').trim();
-      if (t.length < 25 || t.length > 420) continue;
+      if (t.length < 25 || t.length > 320) continue;
+      if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
       const nt = norm(t);
       let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
@@ -561,7 +569,7 @@ function extractiveAnswerDetailed(messages, question) {
   for (const s of sentences) {
     const k = norm(s.t).slice(0, 80);
     if (seen.has(k)) continue; seen.add(k); picked.push(s);
-    if (picked.length >= 3) break;
+    if (picked.length >= 2) break;
   }
   if (!picked.length) {
     const sn = chunks.find(c => c.text && c.text.length > 30);
@@ -571,7 +579,7 @@ function extractiveAnswerDetailed(messages, question) {
   const best = picked[0];
   const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(best.t);
   const mainKey = keys.sort((a,b)=>b.length-a.length)[0] || ''; const strong = best.score >= 7 && hasName && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase());
-  return { text: picked.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
+  const use = strong ? [best] : picked; return { text: use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
 }
 function extractiveAnswer(messages, question) { const d = extractiveAnswerDetailed(messages, question); return d ? d.text : null; }
 
@@ -609,7 +617,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
     // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
     const turnStart = Date.now();
-    const turnDeadline = factualQ ? turnStart + 29000 : null;
+    const turnDeadline = factualQ ? turnStart + 15000 : null; // qattiq budjet 15s
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
     for (let iter = 0; iter < 8; iter++) {
@@ -628,29 +636,36 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         const fbId = 'srv' + Date.now();
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: q0, count: 6 } }] });
         try {
-          const out = await execute(req.userId, 'web_search', { query: q0, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: 9000, onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
+          const out = await execute(req.userId, 'web_search', { query: q0, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: 7000, onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
           if (out.sources?.length) send({ type: 'sources', sources: out.sources });
           send({ type: 'tool_end', tool: 'web_search', ok: true, summary: out.summary, durationMs: Date.now()-t0 });
           executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: out.summary, ok: true });
           messages.push({ role: 'tool', toolCallId: fbId, name: 'web_search', content: out.data });
-          // Top sahifalarni server o'zi ochib o'qiydi (AI emas)
-          for (const src of (out.sources||[]).slice(0,4)) {
+          // Top sahifalarni server o'zi PARALLEL ochib o'qiydi (AI emas), har biri maks 4s
+          await Promise.all((out.sources||[]).slice(0,4).map(async src => {
             const ft0 = Date.now();
             send({ type: 'tool_start', tool: 'fetch_page', icon: 'file-text', label: 'Sahifani ochib o\'qiyapman', source: src.domain, args: { url: src.url } });
             try {
-              const fo = await execute(req.userId, 'fetch_page', { url: src.url }, { provider, key, turn: turnState });
+              const fo = await execute(req.userId, 'fetch_page', { url: src.url }, { provider, key, turn: turnState, fetchMs: Math.max(1200, Math.min(4000, turnDeadline - Date.now() - 1500)) });
               send({ type: 'tool_end', tool: 'fetch_page', ok: true, summary: fo.summary, durationMs: Date.now()-ft0 });
               executed.push({ tool: 'fetch_page', label: 'Sahifani ochib o\'qiyapman', summary: fo.summary, ok: true });
               messages.push({ role: 'tool', toolCallId: 'srvf'+Date.now()+src.n, name: 'fetch_page', content: fo.data });
             } catch(e) {
               send({ type: 'tool_end', tool: 'fetch_page', ok: false, summary: e.message, durationMs: Date.now()-ft0 });
             }
-          }
+          }));
           const det = extractiveAnswerDetailed(messages, q0);
           if (det && det.strong) {
             send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
             const text = cleanAnswer(det.text);
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(12); }
+            messages.push({ role:'assistant', content:text });
+            send({ type:'done', messages, executed });
+            return res.end();
+          }
+          if (turnDeadline - Date.now() < 4500) {
+            const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
+            for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });
             send({ type:'done', messages, executed });
             return res.end();
@@ -776,7 +791,8 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         }
         let text = cleanAnswer(rawText || '') || '';
         if (!text || (isTrivialAnswer(text) && !executed.length && (factualQ || /\?/.test(lastUserText)))) {
-          text = executed.length ? 'Tayyor.' : "Kechirasiz, aniq javob topa olmadim. Savolni biroz aniqroq yozib qayta so'rang.";
+          const ext2 = factualQ ? extractiveAnswer(messages, lastUserText) : null;
+          text = ext2 || (factualQ ? "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring." : (executed.length ? 'Tayyor.' : "Kechirasiz, aniq javob topa olmadim. Savolni biroz aniqroq yozib qayta so'rang."));
         }
         const alreadySent = cleanAnswer(continuedText);
         const rest = text.startsWith(alreadySent) ? text.slice(alreadySent.length) : text;

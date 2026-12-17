@@ -141,21 +141,25 @@ async function ddgHtmlSearch(q, fetchImpl, opts={}) {
 }
 // Qidiruv tizimlari server IP ni bloklasa: saytlarning o'z qidiruvi
 async function directSiteSearch(q, fetchImpl, opts={}) {
-  const simpleQ = fixUzTypos(q).replace(/\bsite:\S+/g,'').replace(/\bkim\s*\??$/i,'').trim();
+  let simpleQ = fixUzTypos(q).replace(/\bsite:\S+/g,'').replace(/\bkim\s*\??$/i,'').trim();
+  // Rasmiy savolda aniq so'rov: "Andijon viloyati Xonobod shahar hokimi" emas,
+  // "Xonobod hokimi tayinlandi" — kun.uz/gazeta shunda aniq topadi
+  const placeM = simpleQ.match(/([A-Za-z']+)\s+(tumani|shahar|shahri)\s+hokimi/i);
+  if (placeM) simpleQ = placeM[1] + ' hokimi tayinlandi';
   const sites=[
     {name:'Kun.uz', url:'https://kun.uz/search?q='+encodeURIComponent(simpleQ), base:'https://kun.uz'},
     {name:'Gazeta.uz', url:'https://www.gazeta.uz/oz/search/?q='+encodeURIComponent(simpleQ), base:'https://www.gazeta.uz'},
     {name:'Daryo.uz', url:'https://daryo.uz/search/?q='+encodeURIComponent(simpleQ), base:'https://daryo.uz'},
   ];
   const out=[];
-  const slugM = simpleQ.toLowerCase().match(/([a-z']+)\s+(?:tumani|shahar|shahri)/);
-  if (slugM) sites.push({name:'Gov.uz', url:'https://gov.uz/oz/'+slugM[1].replace(/'/g,'')+'/pages/structure', base:'https://gov.uz', govSlug:slugM[1]});
+  const slugM = fixUzTypos(q).toLowerCase().match(/([a-z']+)\s+(?:tumani|shahar|shahri)/);
+  if (slugM) sites.push({name:'Gov.uz', url:'https://gov.uz/oz/'+slugM[1].replace(/'/g,'')+'/guides', base:'https://gov.uz', govSlug:slugM[1]});
   await Promise.all(sites.map(async site=>{
     if(opts.deadline && Date.now()>opts.deadline-800) return;
     const html=await fetchText(site.url, fetchImpl, {Referer:site.base+'/'}, Math.min(opts.ms||3000, opts.deadline?Math.max(800,opts.deadline-Date.now()):3000), opts.debug, site.name);
     if(!html) return;
     if(site.name==='Gov.uz'){
-      if(/hokimligi|Hokimiyat/i.test(html)){ const item=mk(simpleQ.replace(/\s+kim$/i,'')+' hokimligi — Gov.uz', site.url, 'Rasmiy hokimlik sahifasi (rahbariyat tuzilmasi)', 'Gov.uz'); if(item) out.push(item); }
+      if(/hokimligi|Hokimiyat|Rahbariyat/i.test(html)){ const item=mk(fixUzTypos(q).replace(/\s+kim$/i,'')+' — Rahbariyat (Gov.uz)', site.url, 'Rasmiy hokimlik rahbariyati sahifasi', 'Gov.uz'); if(item) out.push(item); }
     } else if(site.name==='Kun.uz'){
       const un=html.replace(/\\"/g,'"');
       for(const m of un.matchAll(/"title":"([^"]{8,180})","href":"(\/news\/[^"]+)"/g)){
@@ -208,7 +212,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const q = String(query || '').trim();
   if (!q) return [];
   const n = Math.max(1, Math.min(10, Number(count) || 8));
-  const budgetMs = Math.max(2500, Math.min(12000, Number(opts.budgetMs) || 8000));
+  const budgetMs = Math.max(2500, Math.min(7000, Number(opts.budgetMs) || 7000));
   const deadline = Date.now() + budgetMs;
   const debug = opts.debug || null;
   const cacheKey = fixUzTypos(q).toLowerCase().replace(/\s+/g,' ');
