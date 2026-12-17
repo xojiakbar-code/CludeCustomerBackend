@@ -85,16 +85,23 @@ async function wikiSearch(q, fetchImpl, opts={}) {
 // Umumiy faktik savol: "Elon Musk kim" -> "Elon Musk" ("kim" Kim Kardashian bo'lib ketardi)
 function isUzOfficialQuery(q){ return /hokim|rahbar|tuman|viloyat|shahar hokimi|vazir|prezident|deputat|mahalla/i.test(fixUzTypos(String(q||''))); }
 function cleanGeneralQuery(q){
-  return fixUzTypos(String(q||''))
-    .replace(/\b(kim|nima|qachon|qayerda|qayer|qaysi|qancha|nechta|necha|nega|qanday|haqida|who|what|when|where|which|why|how|is|are|was|were|the|кто|что|когда|где|какой|сколько)\b/gi,' ')
-    .replace(/[?.,!]+/g,' ').replace(/\s+/g,' ').trim();
+  let s = fixUzTypos(String(q||'')).replace(/[?.,!]+/g,' ').replace(/\s+/g,' ').trim();
+  // Ruscha: "Кто такой Илон Маск" -> "Илон Маск", "Что такое фотосинтез" -> "фотосинтез"
+  s = s.replace(/^(кто|что)\s+(такой|такая|такое|такие)\s+/i,'').replace(/^(кто|что|когда|где|сколько|почему|какой|какая)\s+/i,'');
+  // "X haqida ma'lumot ber" -> X ; "X aholisi qancha" -> X
+  s = s.replace(/\s+haqida\s+(ma'lumot|malumot|info).*$/i,'').replace(/\s+(aholisi|aholi soni|population).*$/i,'');
+  // "SpaceX kim asos solgan" -> SpaceX ; "Samarqand qachon tashkil topgan" -> Samarqand
+  s = s.replace(/\s+(kim\s+)?(asos solgan|asoschisi|yaratgan|tashkil topgan|tashkil etilgan|qachon.*)$/i,'');
+  // Savol so'zi FAQAT oxirida olib tashlanadi: "Kim Kardashian kim" -> "Kim Kardashian"
+  for (let i=0;i<3;i++) s = s.replace(/\s+(kim|nima|qachon|qayerda|qayer|qaysi|qancha|nechta|necha|nega|qanday|who|what|when|where|which|why|how)$/i,'').trim();
+  return s;
 }
 // Wikipedia uz/en summary API: intro + rasm (umumiy shaxs/joy/tushuncha)
 async function wikiSummary(q, fetchImpl, opts={}) {
   const entity = cleanGeneralQuery(q);
   if (!entity || entity.split(/\s+/).length > 6) return [];
   const out = [];
-  await Promise.all(['uz','en'].map(async lang => {
+  await Promise.all((/[\u0400-\u04FF]/.test(entity)?['ru','uz','en']:['uz','en']).map(async lang => {
     const api = `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&exintro=1&explaintext=1&inprop=url&pithumbsize=900&redirects=1&format=json&titles=` + encodeURIComponent(entity);
     const txt = await fetchText(api, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(3000, opts.ms||3000), opts.debug, 'Wikipedia');
     let j=null; try{ j=txt&&JSON.parse(txt); }catch(e){}
@@ -112,7 +119,7 @@ async function wikiSummary(q, fetchImpl, opts={}) {
     const item = mk(page.title + ' — Wikipedia', page.fullurl || `https://${lang}.wikipedia.org/wiki/`+encodeURIComponent(page.title.replace(/ /g,'_')), page.extract, 'Wikipedia');
     if (item) { item.snippet = stripTags(page.extract).slice(0, 900); item.image = page.thumbnail?.source || page.original?.source || ''; item.lang = lang; out.push(item); }
   }));
-  return out.sort((a,b)=>(a.lang==='uz'?0:1)-(b.lang==='uz'?0:1));
+  const _ord=/[\u0400-\u04FF]/.test(entity)?{ru:0,uz:1,en:2}:{uz:0,en:1,ru:2}; return out.sort((a,b)=>(_ord[a.lang]??3)-(_ord[b.lang]??3));
 }
 async function yandexSearch(q, fetchImpl, opts={}) {
   const html = await fetchText('https://yandex.com/search/?text=' + encodeURIComponent(q), fetchImpl, { 'Accept-Language': 'ru,en;q=0.8', Referer: 'https://yandex.com/' }, opts.ms||3500, opts.debug, 'Yandex');
@@ -247,7 +254,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const budgetMs = Math.max(2500, Math.min(7000, Number(opts.budgetMs) || 7000));
   const deadline = Date.now() + budgetMs;
   const debug = opts.debug || null;
-  const _normQ = fixUzTypos(q).toLowerCase().replace(/[^a-z0-9' ]/g,' ').replace(/\s+/g,' ').trim(); const _place = (_normQ.match(/([a-z']{4,})\s+(?:tumani|tuman|shahar|shahri)/)||[])[1]||''; const cacheKey = 'web|'+_place+'|'+_normQ; // to'liq so'rov+joy: boshqa joy keshi aralashmaydi
+  const _normQ = fixUzTypos(q).toLowerCase().replace(/[^\p{L}\p{N}' ]/gu,' ').replace(/\s+/g,' ').trim(); const _place = (_normQ.match(/([a-z']{4,})\s+(?:tumani|tuman|shahar|shahri)/)||[])[1]||''; const cacheKey = 'web|'+_place+'|'+_normQ; // to'liq so'rov+joy: boshqa joy keshi aralashmaydi
   const cached = CACHE.get(cacheKey);
   if (cached && Date.now() - cached.at < 3600e3) {
     if (onProgress) onProgress({ label: 'Internetdan qidiryapman (keshdan)', source: 'Kesh' });
@@ -257,8 +264,8 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   if (onProgress) onProgress({ label: `Internetdan qidiryapman: "${fixUzTypos(q).slice(0, 60)}"`, source: 'DuckDuckGo / Bing / Yandex / Kun.uz / Gov.uz' });
 
   // Relevance oldindan: har urinishdan keyin yetarliligini tekshiramiz
-  const normAll = x => String(x||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch').replace(/[’‘`ʻʼ']/g,'').replace(/[^a-z0-9 ]/g,' ');
-  const stop = new Set(['tumani','tuman','viloyati','viloyat','hokimi','hokim','rahbari','rahbar','kim','qaysi','qancha','2025','2026','2024','official','site','gov','kun','gazeta','zamon','daryo','bbc','rahbariyat','hokimligi']);
+  const normAll = x => String(x||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch').replace(/[’‘`ʻʼ']/g,'').replace(/[^\p{L}\p{N} ]/gu,' ');
+  const stop = new Set(['tumani','tuman','viloyati','viloyat','hokimi','hokim','rahbari','rahbar','kim','qaysi','qancha','2025','2026','2024','official','site','gov','kun','gazeta','zamon','daryo','bbc','rahbariyat','hokimligi','asos','solgan','tashkil','topgan','aholisi','haqida','malumot','такой','такая','такое']);
   const keyTerms = [...new Set(normAll(isUzOfficialQuery(q) ? fixUzTypos(q) : cleanGeneralQuery(q)).split(/\s+/).filter(w => w.length >= 4 && !stop.has(w) && !/^\d+$/.test(w)))];
   const stem = w => w.slice(0, Math.max(5, w.length - 2));
   const isRelevant = r => {

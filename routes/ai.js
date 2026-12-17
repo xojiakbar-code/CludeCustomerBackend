@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'confirm1-dock-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search13-audit-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -315,6 +315,7 @@ function isFactualText(t) {
     // RU/EN UI rejimida ham savol "?"siz kelsa vositasiz qolmasin
     || /(^|\s)(кто|кого|кому|когда|где|куда|откуда|какой|какая|какое|какие|сколько|почему|как|что такое|столица|население|погода|хоким|президент|министр|губернатор|директор|основатель|создатель|новости|цена|курс доллара)(\s|$|[?.,!])/.test(t)
     || /(^|\s)(who|whom|when|where|which|how many|how much|why|what is|what are|capital of|population of|weather|governor|president|minister|founder|founded|news|price of|exchange rate)(\s|$|[?.,!])/.test(t)
+    || /(^|\s)nima\s*\??$/.test(t.trim()) || /haqida (ma'lumot|malumot)/.test(t)
     || (/\?$/.test(t.trim()) && /(^|\s)(nima|kim|qachon|qayer|qaysi|necha|qancha|nega|qanday|кто|когда|где|сколько|почему|who|when|where|which|how|why|what)/.test(t));
 }
 function isTrivialAnswer(text) {
@@ -523,7 +524,7 @@ function streamer(res) {
 // Model hammasida 503/429 bo'lsa: topilgan manba matnidan ekstraktiv javob
 // (xato kartasi o'rniga). Sentensiyalar savol kalit so'zlari bo'yicha tanlanadi.
 function extractiveAnswerDetailed(messages, question) {
-  const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^a-z0-9' ]/g,' ');
+  const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^\p{L}\p{N}' ]/gu,' ');
   const stop = new Set(['kim','nima','qachon','qayerda','qancha','viloyati','tumani','tuman','haqida','uchun','bilan','andijon']);
   const keys = norm(fixUzTypos(String(question || ''))).split(/\s+/).filter(w => w.length > 3 && !stop.has(w));
   const chunks = []; // {text, cite}
@@ -555,9 +556,11 @@ function extractiveAnswerDetailed(messages, question) {
   if (!chunks.length) return null;
   // Gov.uz rahbariyat: "Abdurahmonov Elyorbek Inomidinovich Xonobod shahar hokimi Vazifalari..."
   for (const ch of chunks) {
-    const gm = String(ch.text).match(/([A-Z][a-z']+\s+[A-Z][a-z']+\s+[A-Z][a-z']+)\s+([A-Z][a-z']+\s+(?:shahar|tuman)\s+hokimi)\b/);
-    if (gm && (!placeKey || norm(gm[2]).includes(placeKey.slice(0,Math.max(5,placeKey.length-2)))) && !/o'rinbosar|yordamchi|maslahatchi/i.test(String(ch.text).slice(gm.index, gm.index + 160))) {
-      return { text: gm[2] + ' — ' + gm[1] + ' [' + ch.cite + '].', score: 12, strong: true };
+    const gm = String(ch.text).match(/([A-Z][A-Za-z']+\s+[A-Z][A-Za-z']+\s+[A-Z][A-Za-z']+)\s+((?:[A-Z][a-z']+\s+)?(?:shahar|shahri|tuman|tumani)\s+hokimi)\b/);
+    if (gm && (!placeKey || norm(gm[2]).includes(placeKey.slice(0,Math.max(5,placeKey.length-2))) || /^(tuman|shahar)/i.test(gm[2])) && !/o'rinbosar|yordamchi|maslahatchi/i.test(String(ch.text).slice(gm.index, gm.index + 160))) {
+      const role = /^(tuman|shahar)/i.test(gm[2]) && placeKey ? (placeKey[0].toUpperCase()+placeKey.slice(1)+' '+gm[2].toLowerCase()) : gm[2];
+      const nm = gm[1].split(/\s+/).map(w=>w[0]+w.slice(1).toLowerCase()).join(' ');
+      return { text: role + ' — ' + nm + ' [' + ch.cite + '].', score: 12, strong: true };
     }
   }
   const sentences = [];
@@ -627,7 +630,7 @@ function extractiveAnswerDetailed(messages, question) {
 // Faktik javob rasmlari (Google AI kabi): shaxs/joy -> top-4 tiniq rasm,
 // HOTLINK (link bilan), Cloudflare R2 ga SAQLANMAYDI.
 function factualImageQuery(question, answerText) {
-  const q = fixUzTypos(String(question||'')).replace(/\b(kim|nima|qachon|qayerda|qancha|viloyati|viloyat)\b/gi,' ').replace(/\s+/g,' ').trim();
+  const q = cleanGeneralQuery(question) || fixUzTypos(String(question||'')).trim();
   const a = String(answerText||'');
   // Javobdagi ism: "— Abdurahmonov Elyorbek Inomidinovich" yoki "Furqatbek ... Bo'taxonov tayinlandi"
   const m = a.match(/—\s*([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})/) || a.match(/([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s+(?:tayinlandi|lavozim)/);
