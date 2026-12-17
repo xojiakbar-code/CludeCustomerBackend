@@ -52,6 +52,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
+router.get('/version', (req,res)=>res.json({build:'grounding2-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -525,8 +526,10 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     // function tool bilan aralashmaydi — bu turnda faqat grounding). Ishlamasa/
     // manba kelmasa oddiy web_search oqimiga tushamiz.
     const toolNames0 = tools.map(x => x.name);
-    const useGrounding = provider === 'gemini' && (isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) || lastUserText.includes('?')) && (toolNames0.length > 0 && toolNames0.every(n => ['web_search', 'fetch_page'].includes(n))) && !executed.length
-      && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
+    const lt0 = lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+    const useGrounding = provider === 'gemini' && (isFactualText(lt0) || lastUserText.includes('?'))
+      && !/qarz|hisobot|daromad|davomat|to'lov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm|kod|code|qo'sh|o'chir|tahrir/.test(lt0)
+      && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
     let groundingTried = false, groundedSources = [];
     const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
@@ -534,7 +537,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     for (let iter = 0; iter < 8; iter++) {
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
-      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? 'Internetdan qidiryapman...' : 'Reja tuzayapman...') });
+      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? (provider==='gemini' ? 'Internetdan qidiryapman · Google Search...' : 'Internetdan qidiryapman...') : 'Reja tuzayapman...') });
       let r = null;
       if (useGrounding && !groundingTried && iter === 0) {
         groundingTried = true;

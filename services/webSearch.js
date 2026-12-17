@@ -2,7 +2,7 @@
 // Maqsad: faktik/joriy savollarga real vaqt ma'lumoti + manba havolalari.
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
-async function fetchText(url, fetchImpl, headers = {}, ms = 4000) {
+async function fetchText(url, fetchImpl, headers = {}, ms = 6000) {
   const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), ms);
   try {
     const r = await (fetchImpl || fetch)(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'uz,ru;q=0.9,en;q=0.8', ...headers }, signal: ctrl.signal, redirect: 'follow' });
@@ -155,15 +155,15 @@ async function webSearch(query, count, fetchImpl, onProgress) {
   }).catch(() => []));
   variants.forEach((v, vi) => {
     if (vi < 2) addJob('Brave', braveSearch(v, fetchImpl));
-    addJob('DuckDuckGo', ddgSearch(v, fetchImpl));
-    if (vi < 2) addJob('Bing', bingSearch(v, fetchImpl));
+    if (vi < 3) addJob('DuckDuckGo', ddgSearch(v, fetchImpl));
+    if (vi < 1) addJob('Bing', bingSearch(v, fetchImpl));
     if (vi === 0) { addJob('Wikipedia', wikiSearch(v, fetchImpl)); addJob('Yandex', yandexSearch(v, fetchImpl)); }
     if (vi === 1) addJob('Yandex', yandexSearch(v, fetchImpl));
   });
   const collected = [];
   await Promise.race([
     Promise.all(jobs.map(j => j.then(r => collected.push(...r)))),
-    new Promise(rs => setTimeout(rs, 7000))
+    new Promise(rs => setTimeout(rs, 12000))
   ]);
   // Qattiq relevance: asosiy kalit so'z (eng uzun/aniq) yo'q natija — axlat, tashlanadi
   const normAll = x => String(x||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch').replace(/[’‘`ʻʼ']/g,'').replace(/[^a-z0-9 ]/g,' ');
