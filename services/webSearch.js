@@ -148,10 +148,11 @@ async function wikiSummary(q, fetchImpl, opts={}) {
     await Promise.all(langs.map(async lang => {
       let page = exact[lang];
       if (!page) { // aniq sarlavha topilmasa qidirib mosini olamiz (disambiguation emas)
-        for (const title of await wikiSearchTitles(lang, entity, fetchImpl, opts)) {
-          if (title.toLowerCase().split(/\s+/).filter(w=>entity.toLowerCase().includes(w)).length < Math.min(2, entity.split(/\s+/).length)) continue;
+        const _titles=(await wikiSearchTitles(lang, entity, fetchImpl, opts)).sort((a,b)=>{const sc=t=>{const tw=t.toLowerCase().split(/\s+/);const et=entity.toLowerCase().split(/\s+/);let v=et.filter(e=>tw.some(w=>w.startsWith(e))).length*10-tw.length; if(/\bvs\.?\b|versus|jang/i.test(t))v-=20; return v;};return sc(b)-sc(a);});
+        for (const title of _titles) {
+          const _et=entity.toLowerCase().split(/\s+/); if (title.toLowerCase().split(/\s+/).filter(w=>_et.some(e=>w.startsWith(e)||e.startsWith(w))).length < Math.min(2,_et.length)) continue; // mark zuck -> Mark Zuckerberg
           page = await wikiPage(lang, title, fetchImpl, opts);
-          if (page && !isDisambigPage(page)) break;
+          if (page && !isDisambigPage(page) && !/\bvs\.?\b|versus/i.test(page.title||'')) break;
           page = null;
         }
       }

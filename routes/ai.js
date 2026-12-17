@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search14-meta-disambig-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search15-person-deadline-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -569,9 +569,11 @@ function extractiveAnswerDetailed(messages, question) {
       const t = raw.replace(/\u0001/g, '. ').replace(/\s+/g, ' ').trim();
       if (t.length < 25 || t.length > 320) continue;
       if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
-      if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond/i.test(t)) continue; // disambiguation axlati
+      if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond|\bvs\.?\b|oktagondagi jang/i.test(t)) continue; // disambiguation axlati
       const nt = norm(t);
-      let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
+      const wordHit = k => nt.includes(k) || nt.split(/\s+/).some(w => w.length > k.length && w.startsWith(k)); // zuck -> zuckerberg
+      let score = keys.reduce((a, k) => a + (wordHit(k) ? 2 : 0), 0);
+      if (/\bborn\b|tug'ilgan|tugilgan|родил|co-?found|asos sol|chairman|chief executive|\bceo\b|founder|rahbar|direktor/.test(nt)) score += 5; // shaxs profili: tug'ilgan/kompaniya/rol
       // Savol o'zbekcha bo'lsa javob ham o'zbekcha gapdan olinadi
       // (Meta: en disambiguation o'rniga uz "Meta Platforms ... kompaniya")
       if (!/[а-яё]/i.test(String(question||''))) {
@@ -580,7 +582,7 @@ function extractiveAnswerDetailed(messages, question) {
       }
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
       if (/wikipedia/.test(ch.domain||'')) score += 5;
-      const keyHits = keys.filter(k=>nt.includes(k.slice(0,Math.max(4,k.length-1)))).length;
+      const keyHits = keys.filter(k=>wordHit(k.slice(0,Math.max(4,k.length-1))) || wordHit(k)).length;
       if (keys.length && keyHits >= Math.min(2,keys.length)) score += 6;
       const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(t);
       if (hasName) score += 2; // ism-familiya
@@ -615,7 +617,7 @@ function extractiveAnswerDetailed(messages, question) {
   for (const s of orderedPool) {
     const k = norm(s.t).slice(0, 80);
     if (seen.has(k)) continue; seen.add(k); picked.push(s);
-    if (picked.length >= 2) break;
+    if (picked.length >= 4) break;
   }
   if (!picked.length) {
     const sn = chunks.find(c => c.text && c.text.length > 30);
@@ -626,12 +628,37 @@ function extractiveAnswerDetailed(messages, question) {
   const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(best.t);
   const mainKey = [...keys].sort((a,b)=>b.length-a.length)[0] || '';
   const officialQ = isUzOfficialQuery(question);
-  const entityHits = keys.filter(k=>norm(best.t).includes(k.slice(0,Math.max(4,k.length-1)))).length;
+  const entityHits = keys.filter(k=>norm(best.t).split(/\s+/).some(w=>w.startsWith(k.slice(0,Math.max(4,k.length-1))))).length;
   const strong = officialQ
     ? (best.score >= 7 && hasName && (!placeKey || best.hasPlace) && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase()))
     : (best.score >= 8 && entityHits >= Math.min(2,keys.length) && best.t.length >= 40); // umumiy: Wikipedia intro / entity gap
   const useCount = strong && !officialQ ? 2 : (strong ? 1 : 2);
-  const use = picked.filter(x=>x.cite===best.cite).slice(0, useCount); if(!use.length) use.push(best); return { text: use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
+  const use = picked.filter(x=>x.cite===best.cite).slice(0, useCount); if(!use.length) use.push(best);
+  let text = use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' ');
+  // Shaxs profili: tug'ilgan sana/joy + kompaniya/rol (Wikipedia intro/infobox matnidan)
+  if (!officialQ) {
+    const all = chunks.map(c=>String(c.text)).join(' ');
+    const citeOf = re => { const c = chunks.find(x=>re.test(String(x.text))); return c ? c.cite : best.cite; };
+    const born = all.match(/\([^)]*\bborn\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})(?:,?\s+in\s+([^;)]{3,60}))?\)/i)
+      || all.match(/Born\s+[^A-Z]*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\s+([A-Z][A-Za-z .'-]{3,60}?)(?=\s+(?:Education|Alma|Occupation|Title|Years|Known|Spouse|Children)\b)/)
+      || all.match(/was born on\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4}),?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i) || all.match(/(\d{4}-yil\s+\d{1,2}-[a-z']+da)\s+([^.;]{3,60}?)\s+tug'ilgan/i);
+    if (born && !born[2]) { const wb=all.match(/was born on\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4},?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i); if(wb) born[2]=wb[1]; }
+    const MONTHS={january:'yanvar',february:'fevral',march:'mart',april:'aprel',may:'may',june:'iyun',july:'iyul',august:'avgust',september:'sentabr',october:'oktabr',november:'noyabr',december:'dekabr'};
+    if (born && !/Tug'ilgan:/.test(text)) {
+      let when = born[1]; const mm = when.match(/([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})/);
+      if (mm) when = mm[3] + '-yil ' + mm[2] + '-' + (MONTHS[mm[1].toLowerCase()]||mm[1].toLowerCase()) + 'da';
+      text += "\n\nTug'ilgan: " + when + (born[2] ? ', ' + born[2].replace(/\s+/g,' ').trim() : '') + ' [' + citeOf(/born|tug'ilgan/i) + '].';
+    }
+    const roles = [];
+    for (const m of all.matchAll(/(co-?found(?:ed|er of)|found(?:ed|er of)|chairman(?: and chief executive officer)? of|chief executive officer of|CEO of|asoschisi|rahbari)\s+(?:the\s+(?:[a-z]+\s+){0,4})?([A-Z][A-Za-z0-9&'-]*(?:\s+(?:and\s+its\s+parent\s+company\s+)?[A-Z][A-Za-z0-9&'-]*){0,3})/g)) {
+      let comp = m[2].replace(/\s+(?:in|and|the|a|an)$/i,'').trim(); comp = comp.split(/\s+and\s+(?:its\s+parent\s+company\s+)?/i).pop().replace(/\s+(Spouse|Children|Education|Alma|Occupation|Title|Known)$/,'').trim();
+      if (comp.length>2 && !roles.some(r=>r.toLowerCase()===comp.toLowerCase())) roles.push(comp);
+      if (roles.length>=5) break;
+    }
+    if (roles.length && !/Kompaniyalari/.test(text)) text += "\n\nKompaniyalari / roli: " + roles.join(', ') + ' [' + citeOf(/co-?found|chairman|chief executive|asoschi/i) + '].';
+    if (born || roles.length) return { text, score: best.score, strong: true };
+  }
+  return { text, score: best.score, strong };
 }
 
 // Faktik javob rasmlari (Google AI kabi): shaxs/joy -> top-4 tiniq rasm,
@@ -778,7 +805,16 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const turnDeadline = factualQ ? turnStart + 15000 : null; // qattiq budjet 15s
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
+    const emitFactualDeadline = async () => {
+      const det = extractiveAnswerDetailed(messages, lastUserText);
+      const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
+      send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
+      for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
+      messages.push({ role:'assistant', content:text });
+      send({ type:'done', messages, executed }); return res.end();
+    };
     for (let iter = 0; iter < 8; iter++) {
+      if (factualQ && turnDeadline && Date.now() > turnDeadline - 400 && messages.some(m=>m.role==='tool')) return emitFactualDeadline();
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
       if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? 'Internetdan qidiryapman...' : 'Reja tuzayapman...') });
@@ -825,7 +861,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
             return res.end();
           }
           if (turnDeadline - Date.now() < 4500) {
-            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline + 3000, messages); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
+            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline, messages); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
             const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });
@@ -889,6 +925,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           }
         }
       }
+      if (!r && factualQ && turnDeadline && turnDeadline - Date.now() < 1800 && messages.some(m=>m.role==='tool')) return emitFactualDeadline();
       if (!r) {
         try {
           ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens: factualQ ? Math.min(maxTokens || 900, 900) : maxTokens, timeoutMs: turnDeadline ? Math.max(3000, turnDeadline - Date.now()) : undefined, deadlineAt: turnDeadline || undefined, noRetry: !!turnDeadline }));
@@ -995,6 +1032,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { alreadySearched: true, note: SEARCH_BLOCK_NOTE } });
           continue;
         }
+        if (factualQ && turnDeadline && turnDeadline - Date.now() < 2500) { messages.push({ role:'tool', toolCallId: call.id, name: call.name, content:{ error:'Vaqt tugadi' } }); continue; }
         const t0 = Date.now();
         send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'sparkles', label: tool.label, source: tool.source, args: call.args });
         try {
