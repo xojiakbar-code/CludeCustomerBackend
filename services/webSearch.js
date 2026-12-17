@@ -148,7 +148,7 @@ async function directSiteSearch(q, fetchImpl, opts={}) {
     {name:'Daryo.uz', url:'https://daryo.uz/search/?q='+encodeURIComponent(simpleQ), base:'https://daryo.uz'},
   ];
   const out=[];
-  const slugM = simpleQ.toLowerCase().match(/([a-z']+)\s+tumani/);
+  const slugM = simpleQ.toLowerCase().match(/([a-z']+)\s+(?:tumani|shahar|shahri)/);
   if (slugM) sites.push({name:'Gov.uz', url:'https://gov.uz/oz/'+slugM[1].replace(/'/g,'')+'/pages/structure', base:'https://gov.uz', govSlug:slugM[1]});
   await Promise.all(sites.map(async site=>{
     if(opts.deadline && Date.now()>opts.deadline-800) return;
@@ -176,7 +176,7 @@ function fixUzTypos(s){
   return String(s||'')
     .replace(/\btuani\b/gi,'tumani').replace(/\btuan\b/gi,'tuman')
     .replace(/\bviloyat\b/gi,'viloyati').replace(/\bhokmi\b/gi,'hokimi')
-    .replace(/\bhokim kim\b/gi,'hokimi kim').replace(/\brahbari kim\b/gi,'rahbari kim')
+    .replace(/\bhokim kim\b/gi,'hokimi kim').replace(/\bxonaobod\b/gi,'xonobod').replace(/\bxonobod hokimi\b/gi,'Xonobod shahar hokimi').replace(/\brahbari kim\b/gi,'rahbari kim')
     .replace(/[’‘`ʻʼ]/g,"'");
 }
 function webVariants(q) {

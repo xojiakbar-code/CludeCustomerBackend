@@ -14,3 +14,9 @@ test('extractive gov page name with citation',()=>{
  const a=_test.extractiveAnswer(msgs,'Andijon viloyati buloqboshi tumani hokimi kim');
  assert.match(a,/Furqatbek/); assert.match(a,/\[1\]/);
 });
+test('strong extractive + tool leak stripped',()=>{
+ const msgs=[{role:'tool',name:'web_search',content:{results:[{n:1,domain:'kun.uz',title:'X',snippet:'Xonobod shahar hokimi Hikmatillo Dadaxonov lavozimiga tayinlandi.'}]}}];
+ const d=_test.extractiveAnswerDetailed(msgs,'Andijon viloyati Xonobod shahar hokimi');
+ assert.equal(d.strong,true); assert.match(d.text,/Hikmatillo/);
+ assert.equal(_test.cleanAnswer('[Vosita chaqiruvi: web_search {"query":"x"}] Salom'),'Salom');
+});

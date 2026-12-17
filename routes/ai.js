@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search5-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search6-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -498,7 +498,8 @@ const stripFakeUrls = t => String(t || '')
   .replace(/^.*\(namuna URL[^\n]*$/gim, '')
   .replace(/https?:\/\/\S+\.(?:jpg|jpeg|png|webp|gif)(?:\?\S*)?/gi, '')
   .replace(/\n{3,}/g, '\n\n').trim();
-const cleanAnswer = t => stripFakeUrls(stripEmoji(t));
+const stripToolLeak = t => String(t||'').replace(/\[Vosita chaqiruvi:[^\]]*\]/gi,'').replace(/\[Tool call:[^\]]*\]/gi,'').replace(/web_search\s*\{[^}]*\}/gi,'').replace(/\n{3,}/g,'\n\n').trim();
+const cleanAnswer = t => stripToolLeak(stripFakeUrls(stripEmoji(t)));
 // NDJSON stream yordamchisi
 function streamer(res) {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
@@ -518,7 +519,7 @@ function streamer(res) {
 
 // Model hammasida 503/429 bo'lsa: topilgan manba matnidan ekstraktiv javob
 // (xato kartasi o'rniga). Sentensiyalar savol kalit so'zlari bo'yicha tanlanadi.
-function extractiveAnswer(messages, question) {
+function extractiveAnswerDetailed(messages, question) {
   const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^a-z0-9' ]/g,' ');
   const stop = new Set(['kim','nima','qachon','qayerda','qancha','viloyati','tumani','tuman','haqida','uchun','bilan','andijon']);
   const keys = norm(question).split(/\s+/).filter(w => w.length > 3 && !stop.has(w));
@@ -533,7 +534,7 @@ function extractiveAnswer(messages, question) {
         const n = r.n || (maxN + 1); maxN = Math.max(maxN, n);
         if (r.domain) domainCite[r.domain] = n;
         if (r.snippet) chunks.push({ text: r.snippet, cite: n });
-        if (r.title) chunks.push({ text: r.title, cite: n });
+        if (r.title) chunks.push({ text: r.title, cite: n, title: true });
       }
     }
     if (m.name === 'fetch_page' && c.text) {
@@ -552,7 +553,7 @@ function extractiveAnswer(messages, question) {
       let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
       if (/[A-Z][a-z']+\s+[A-Z][a-z']+/.test(t)) score += 2; // ism-familiya
-      if (score >= 3) sentences.push({ t, cite: ch.cite, score });
+      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?4:0) });
     }
   }
   sentences.sort((a, b) => b.score - a.score);
@@ -565,10 +566,14 @@ function extractiveAnswer(messages, question) {
   if (!picked.length) {
     const sn = chunks.find(c => c.text && c.text.length > 30);
     if (!sn) return null;
-    return String(sn.text).replace(/\s+/g,' ').trim().slice(0, 400) + ' [' + sn.cite + ']';
+    return { text: String(sn.text).replace(/\s+/g,' ').trim().slice(0, 400) + ' [' + sn.cite + ']', score: 0, strong: false };
   }
-  return picked.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' ');
+  const best = picked[0];
+  const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(best.t);
+  const mainKey = keys.sort((a,b)=>b.length-a.length)[0] || ''; const strong = best.score >= 7 && hasName && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase());
+  return { text: picked.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
 }
+function extractiveAnswer(messages, question) { const d = extractiveAnswerDetailed(messages, question); return d ? d.text : null; }
 
 async function runTurn(req, res, messages, existingSend, executed = []) {
   const send = existingSend || streamer(res);
@@ -600,7 +605,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     const useGrounding = provider === 'gemini' && (isFactualText(lt0) || lastUserText.includes('?'))
       && !/qarz|hisobot|daromad|davomat|to'lov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm|kod|code|qo'sh|o'chir|tahrir/.test(lt0)
       && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
-    let groundingTried = false, groundedSources = [];
+    let groundingTried = false, groundedSources = [], serverSearched = false;
     const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
     // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
     const turnStart = Date.now();
@@ -610,8 +615,53 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     for (let iter = 0; iter < 8; iter++) {
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
-      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? (provider==='gemini' ? 'Internetdan qidiryapman · Google Search...' : 'Internetdan qidiryapman...') : 'Reja tuzayapman...') });
+      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? 'Internetdan qidiryapman...' : 'Reja tuzayapman...') });
       let r = null;
+      // SERVER-FIRST: faktik savolda AI model chaqirilmaydi — tizim o'zi
+      // saytlarga kirib qidiradi, sahifalarni o'qiydi, manbadan javob yig'adi.
+      // Faqat ekstraktiv javob kuchsiz bo'lsa modelga o'tiladi.
+      if (factualQ && !serverSearched && iter === 0 && !executed.length && tools.some(x=>x.name==='web_search') && !/grafik|diagramma|rasm|kod|code/.test(lt0)) {
+        serverSearched = true; groundingTried = true; // grounding (AI) endi kerak emas
+        const q0 = fixUzTypos(lastUserText);
+        const t0 = Date.now();
+        send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Kun.uz / Gazeta.uz / Daryo.uz / Gov.uz / Bing', args: { query: q0.slice(0,120) } });
+        const fbId = 'srv' + Date.now();
+        messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: q0, count: 6 } }] });
+        try {
+          const out = await execute(req.userId, 'web_search', { query: q0, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: 9000, onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
+          if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+          send({ type: 'tool_end', tool: 'web_search', ok: true, summary: out.summary, durationMs: Date.now()-t0 });
+          executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: out.summary, ok: true });
+          messages.push({ role: 'tool', toolCallId: fbId, name: 'web_search', content: out.data });
+          // Top sahifalarni server o'zi ochib o'qiydi (AI emas)
+          for (const src of (out.sources||[]).slice(0,4)) {
+            const ft0 = Date.now();
+            send({ type: 'tool_start', tool: 'fetch_page', icon: 'file-text', label: 'Sahifani ochib o\'qiyapman', source: src.domain, args: { url: src.url } });
+            try {
+              const fo = await execute(req.userId, 'fetch_page', { url: src.url }, { provider, key, turn: turnState });
+              send({ type: 'tool_end', tool: 'fetch_page', ok: true, summary: fo.summary, durationMs: Date.now()-ft0 });
+              executed.push({ tool: 'fetch_page', label: 'Sahifani ochib o\'qiyapman', summary: fo.summary, ok: true });
+              messages.push({ role: 'tool', toolCallId: 'srvf'+Date.now()+src.n, name: 'fetch_page', content: fo.data });
+            } catch(e) {
+              send({ type: 'tool_end', tool: 'fetch_page', ok: false, summary: e.message, durationMs: Date.now()-ft0 });
+            }
+          }
+          const det = extractiveAnswerDetailed(messages, q0);
+          if (det && det.strong) {
+            send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
+            const text = cleanAnswer(det.text);
+            for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(12); }
+            messages.push({ role:'assistant', content:text });
+            send({ type:'done', messages, executed });
+            return res.end();
+          }
+          // Kuchsiz: endi model shu manbalardan javob yozadi (qayta qidirmaydi)
+        } catch(e) {
+          send({ type: 'tool_end', tool: 'web_search', ok: false, summary: e.message, durationMs: Date.now()-t0 });
+          executed.push({ tool:'web_search', label:'Internetdan qidiryapman', summary:e.message, ok:false });
+          messages.push({ role:'tool', toolCallId: fbId, name:'web_search', content:{ error:e.message, note:'Manba topilmadi deb aniq ayt, to\'qima.' } });
+        }
+      }
       if (useGrounding && !groundingTried && iter === 0) {
         groundingTried = true;
         const t0 = Date.now();
@@ -863,4 +913,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer };
