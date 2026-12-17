@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search16-person-images-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search17-uz-answer-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -523,7 +523,18 @@ function streamer(res) {
 
 // Model hammasida 503/429 bo'lsa: topilgan manba matnidan ekstraktiv javob
 // (xato kartasi o'rniga). Sentensiyalar savol kalit so'zlari bo'yicha tanlanadi.
-function extractiveAnswerDetailed(messages, question) {
+function extractiveAnswerDetailed(messages, question, lang) {
+  // Javob tili = UI tili (frontend lang) yoki savol tili; default o'zbekcha.
+  // Inglizcha manba gapi o'zbekcha javobga kirmaydi (mark zuck: "Early life ... was born").
+  const targetLang = ['uz','ru','en'].includes(lang) ? lang : (/[\u0400-\u04FF]/.test(String(question||'')) ? 'ru' : 'uz');
+  const langOf = t => {
+    const w = ' ' + String(t||'').toLowerCase().replace(/[^\p{L}' ]/gu,' ') + ' ';
+    const cnt = list => list.reduce((a,x)=>a+(w.includes(' '+x+' ')?1:0),0);
+    const en = cnt(['the','is','are','was','were','born','and','of','to','in','formerly','headquartered','early','life','parents','american','businessman','co-founded','chairman','chief','executive','officer','based','film','he','she','his','her','who','from','for','with','by','at','as','into','after','before','when','which','that','this','also','founded','known','one','first','new','years','year']);
+    const uz = cnt(['va','bilan','kompaniya','kompaniyasining','joylashgan','tomonidan','hisoblanadi','ilgari','shuningdek','asoschisi','rahbari','tug\'ilgan','yilda','o\'zbekiston','milliarder','tadbirkor','texnologiya']);
+    const ru = /[\u0400-\u04FF]/.test(t) ? 3 : 0;
+    return { en, uz, ru, wrong: targetLang==='uz' ? (en>=2 && uz===0) : targetLang==='ru' ? (ru===0 && (en>=2 || uz>=2)) : (uz>=2 || ru>0) };
+  };
   const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^\p{L}\p{N}' ]/gu,' ');
   const stop = new Set(['kim','nima','qachon','qayerda','qancha','viloyati','tumani','tuman','haqida','uchun','bilan','andijon']);
   const keys = norm(fixUzTypos(String(question || ''))).split(/\s+/).filter(w => w.length > 3 && !stop.has(w));
@@ -560,14 +571,14 @@ function extractiveAnswerDetailed(messages, question) {
     if (gm && (!placeKey || norm(gm[2]).includes(placeKey.slice(0,Math.max(5,placeKey.length-2))) || /^(tuman|shahar)/i.test(gm[2])) && !/o'rinbosar|yordamchi|maslahatchi/i.test(String(ch.text).slice(gm.index, gm.index + 160))) {
       const role = /^(tuman|shahar)/i.test(gm[2]) && placeKey ? (placeKey[0].toUpperCase()+placeKey.slice(1)+' '+gm[2].toLowerCase()) : gm[2];
       const nm = gm[1].split(/\s+/).map(w=>w[0]+w.slice(1).toLowerCase()).join(' ');
-      return { text: role + ' — ' + nm + ' [' + ch.cite + '].', score: 12, strong: true };
+      return { text: role + ' — ' + nm + ' [' + ch.cite + '].', score: 12, strong: true, langOk: true };
     }
   }
   const sentences = [];
   for (const ch of chunks) {
     for (const raw of String(ch.text).replace(/\b(Inc|Corp|Ltd|Mr|Mrs|Dr|St|U\.S|U\.K)\.\s+/g, '$1\u0001').split(/(?<=[.!?])\s+|\n+/)) {
-      const t = raw.replace(/\u0001/g, '. ').replace(/\s+/g, ' ').trim();
-      if (t.length < 25 || t.length > 320) continue;
+      const t = raw.replace(/\u0001/g, '. ').replace(/\s+/g, ' ').trim().replace(/^(Early life|Career|Personal life|Biography|History|Overview)\s+/i, '');
+      if (t.length < 25 || t.length > 320 || /['’]$/.test(t)) continue;
       if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
       if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond|\bvs\.?\b|oktagondagi jang/i.test(t)) continue; // disambiguation axlati
       const nt = norm(t);
@@ -576,10 +587,14 @@ function extractiveAnswerDetailed(messages, question) {
       if (/\bborn\b|tug'ilgan|tugilgan|родил|co-?found|asos sol|chairman|chief executive|\bceo\b|founder|rahbar|direktor/.test(nt)) score += 5; // shaxs profili: tug'ilgan/kompaniya/rol
       // Savol o'zbekcha bo'lsa javob ham o'zbekcha gapdan olinadi
       // (Meta: en disambiguation o'rniga uz "Meta Platforms ... kompaniya")
-      if (!/[а-яё]/i.test(String(question||''))) {
-        if (/\b(va|bilan|kompaniya|joylashgan|tomonidan|hisoblanadi|nomi bilan|ilgari|shuningdek)\b/.test(nt)) score += 6;
-        if (/\b(the|an|is|are|formerly|headquartered|commonly|refers)\b/.test(nt)) score -= 6;
-      }
+      const sl = langOf(t);
+      if (targetLang==='uz' && sl.uz>0) score += 8;
+      if (targetLang==='ru' && sl.ru>0) score += 8;
+      if (targetLang==='en' && sl.en>0) score += 8;
+      if (sl.wrong) score -= 40; // boshqa tildagi gap javobga kirmaydi
+      if (/^uz\.wikipedia\.org$/.test(ch.domain||'') && targetLang==='uz') score += 10;
+      if (/^ru\.wikipedia\.org$/.test(ch.domain||'') && targetLang==='ru') score += 10;
+      if (/^en\.wikipedia\.org$/.test(ch.domain||'') && targetLang!=='en') score -= 4;
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
       if (/wikipedia/.test(ch.domain||'')) score += 5;
       const keyHits = keys.filter(k=>wordHit(k.slice(0,Math.max(4,k.length-1))) || wordHit(k)).length;
@@ -603,7 +618,7 @@ function extractiveAnswerDetailed(messages, question) {
         if (qn.includes(w)) continue;
         score -= 5;
       }
-      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title, domain: ch.domain||'' });
+      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title, domain: ch.domain||'', wrongLang: sl.wrong });
     }
   }
   sentences.sort((a, b) => b.score - a.score);
@@ -612,6 +627,7 @@ function extractiveAnswerDetailed(messages, question) {
   let pool = sentences;
   if (isUzOfficialQuery(question) && placeKey && pool.some(s => s.hasPlace && !s.title)) pool = pool.filter(s => s.hasPlace && !s.title);
   else if (pool.some(s => !s.title)) pool = pool.filter(s => !s.title);
+  if (pool.some(x => !x.wrongLang)) pool = pool.filter(x => !x.wrongLang);
   const picked = [], seen = new Set();
   const orderedPool = pool.length ? [pool[0], ...pool.slice(1).filter(x=>x.cite===pool[0].cite), ...pool.slice(1).filter(x=>x.cite!==pool[0].cite)] : pool;
   for (const s of orderedPool) {
@@ -644,21 +660,35 @@ function extractiveAnswerDetailed(messages, question) {
       || all.match(/was born on\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4}),?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i) || all.match(/(\d{4}-yil\s+\d{1,2}-[a-z']+da)\s+([^.;]{3,60}?)\s+tug'ilgan/i);
     if (born && !born[2]) { const wb=all.match(/was born on\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4},?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i); if(wb) born[2]=wb[1]; }
     const MONTHS={january:'yanvar',february:'fevral',march:'mart',april:'aprel',may:'may',june:'iyun',july:'iyul',august:'avgust',september:'sentabr',october:'oktabr',november:'noyabr',december:'dekabr'};
-    if (born && !/Tug'ilgan:/.test(text)) {
+    const LBL = { uz:{born:"Tug'ilgan",roles:'Kompaniyalari / roli'}, ru:{born:'Родился',roles:'Компании / роль'}, en:{born:'Born',roles:'Companies / role'} }[targetLang];
+    let bornLine = '';
+    if (born) {
       let when = born[1]; const mm = when.match(/([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})/);
-      if (mm) when = mm[3] + '-yil ' + mm[2] + '-' + (MONTHS[mm[1].toLowerCase()]||mm[1].toLowerCase()) + 'da';
-      text += "\n\nTug'ilgan: " + when + (born[2] ? ', ' + born[2].replace(/\s+/g,' ').trim() : '') + ' [' + citeOf(/born|tug'ilgan/i) + '].';
+      if (mm && targetLang==='uz') when = mm[3] + '-yil ' + mm[2] + '-' + (MONTHS[mm[1].toLowerCase()]||mm[1].toLowerCase()) + 'da';
+      bornLine = LBL.born + ': ' + when + (born[2] ? ', ' + born[2].replace(/\s+/g,' ').trim() : '') + ' [' + citeOf(/born|tug'ilgan/i) + '].';
+      if (!/Tug'ilgan:|Родился:|Born:/.test(text)) text += '\n\n' + bornLine;
     }
     const roles = [];
-    for (const m of all.matchAll(/(co-?found(?:ed|er of)|found(?:ed|er of)|chairman(?: and chief executive officer)? of|chief executive officer of|CEO of|asoschisi|rahbari)\s+(?:the\s+(?:[a-z]+\s+){0,4})?([A-Z][A-Za-z0-9&'-]*(?:\s+(?:and\s+its\s+parent\s+company\s+)?[A-Z][A-Za-z0-9&'-]*){0,3})/g)) {
-      let comp = m[2].replace(/\s+(?:in|and|the|a|an)$/i,'').trim(); comp = comp.split(/\s+and\s+(?:its\s+parent\s+company\s+)?/i).pop().replace(/\s+(Spouse|Children|Education|Alma|Occupation|Title|Known)$/,'').trim();
+    for (const m of all.matchAll(/(co-?found(?:ed|er of)|found(?:ed|er of)|chairman(?: and chief executive officer)? of|chief executive officer of|CEO of|asoschisi|rahbari)\s+(?:the\s+(?:[a-z]+\s+){0,4})?([A-Z][A-Za-z0-9&'-]*(?:\s+(?:and\s+(?:its\s+parent\s+company\s+)?)?[A-Z][A-Za-z0-9&'-]*){0,4})/g)) {
+      let comp = m[2].replace(/\s+(?:in|and|the|a|an)$/i,'').trim(); comp = comp.replace(/\s+and\s+its\s+parent\s+company\s+/i, ', ').replace(/\s+(Spouse|Children|Education|Alma|Occupation|Title|Known)$/,'').trim();
       if (comp.length>2 && !roles.some(r=>r.toLowerCase()===comp.toLowerCase())) roles.push(comp);
       if (roles.length>=5) break;
     }
-    if (roles.length && !/Kompaniyalari/.test(text)) text += "\n\nKompaniyalari / roli: " + roles.join(', ') + ' [' + citeOf(/co-?found|chairman|chief executive|asoschi/i) + '].';
-    if (born || roles.length) return { text, score: best.score, strong: true };
+    const rolesLine = roles.length ? LBL.roles + ': ' + roles.join(', ') + ' [' + citeOf(/co-?found|chairman|chief executive|asoschi/i) + '].' : '';
+    if (rolesLine && !/Kompaniyalari|Компании|Companies/.test(text)) text += '\n\n' + rolesLine;
+    if (best.wrongLang || best.title) {
+      // Faqat inglizcha manba bo'lsa: inglizcha gap o'rniga o'zbekcha profil
+      // (ism + tug'ilgan + kompaniya) yig'iladi; bo'lmasa kuchsiz -> model tarjima qiladi
+      const nameM = all.match(/([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s*\([^)]*\bborn\b/)
+        || all.match(/([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s+—\s+(?:amerikalik|o'zbek|rus)/i)
+        || all.match(/^([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s+—/);
+      const parts = [bornLine, rolesLine].filter(Boolean);
+      if (nameM && parts.length) return { text: nameM[1] + ' — ' + parts.join(' '), score: best.score, strong: true, langOk: true };
+      return { text, score: best.score, strong: false, langOk: false };
+    }
+    if (born || roles.length) return { text, score: best.score, strong: true, langOk: true };
   }
-  return { text, score: best.score, strong };
+  return { text, score: best.score, strong: strong && !best.wrongLang, langOk: !best.wrongLang };
 }
 
 // Faktik javob rasmlari (Google AI kabi): shaxs/joy -> top-4 tiniq rasm,
@@ -772,7 +802,7 @@ async function factualImages(question, answerText, deadline, messages, earlyImgS
   } catch(e) { return officialOgImages(messages, question, answerText); }
 }
 
-function extractiveAnswer(messages, question) { const d = extractiveAnswerDetailed(messages, question); return d ? d.text : null; }
+function extractiveAnswer(messages, question, lang) { const d = extractiveAnswerDetailed(messages, question, lang); return d && d.langOk !== false ? d.text : null; }
 
 async function runTurn(req, res, messages, existingSend, executed = [], opts = {}) {
   const send = existingSend || streamer(res);
@@ -812,8 +842,8 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
     const emitFactualDeadline = async () => {
-      const det = extractiveAnswerDetailed(messages, lastUserText);
-      const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
+      const det = extractiveAnswerDetailed(messages, lastUserText, req.body?.lang);
+      const text = det && det.text && det.langOk !== false ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
       try { const fimgs = await factualImages(lastUserText, text, Date.now()+3000, messages); if (fimgs.length) send({ type:'images', images:fimgs, factual:true }); } catch(e) {}
       send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
       for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
@@ -857,7 +887,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
               send({ type: 'tool_end', tool: 'fetch_page', ok: false, summary: e.message, durationMs: Date.now()-ft0 });
             }
           }));
-          const det = extractiveAnswerDetailed(messages, q0);
+          const det = extractiveAnswerDetailed(messages, q0, req.body?.lang);
           if (det && det.strong) {
             send({ type: 'thinking', label: 'Rasmlarini topyapman...' });
             const fimgs = await factualImages(q0, det.text, turnDeadline, messages, earlyImgSearch);
@@ -871,7 +901,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           }
           if (turnDeadline - Date.now() < 4500) {
             if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline, messages, earlyImgSearch); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
-            const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
+            const text = det && det.text && det.langOk !== false ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });
             send({ type:'done', messages, executed });
@@ -940,7 +970,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens: factualQ ? Math.min(maxTokens || 900, 900) : maxTokens, timeoutMs: turnDeadline ? Math.max(3000, turnDeadline - Date.now()) : undefined, deadlineAt: turnDeadline || undefined, noRetry: !!turnDeadline }));
         } catch (e) {
           // Manba topilgan, lekin barcha modellar 503/429: ekstraktiv javob beramiz
-          const ext = (e.status === 503 || e.status === 429 || e.unavailable || e.timeout) ? extractiveAnswer(messages, lastUserText) : null;
+          const ext = (e.status === 503 || e.status === 429 || e.unavailable || e.timeout) ? extractiveAnswer(messages, lastUserText, req.body?.lang) : null;
           if (!ext) throw e;
           send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
           const text = cleanAnswer(ext);
@@ -999,7 +1029,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         }
         let text = cleanAnswer(rawText || '') || '';
         if (!text || (isTrivialAnswer(text) && !executed.length && (factualQ || /\?/.test(lastUserText)))) {
-          const ext2 = factualQ ? extractiveAnswer(messages, lastUserText) : null;
+          const ext2 = factualQ ? extractiveAnswer(messages, lastUserText, req.body?.lang) : null;
           text = ext2 || (factualQ ? "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring." : (executed.length ? 'Tayyor.' : "Kechirasiz, aniq javob topa olmadim. Savolni biroz aniqroq yozib qayta so'rang."));
         }
         const alreadySent = cleanAnswer(continuedText);
