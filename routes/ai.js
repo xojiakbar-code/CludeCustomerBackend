@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search15-person-deadline-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search16-person-images-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -678,6 +678,10 @@ function factualImageQuery(question, answerText) {
     const esc = ent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const full = a.match(new RegExp('\\b(' + esc + '\\s+(?:Platforms|Inc\\.?|Company|Corporation|Technologies|Group))\\b', 'i'));
     if (full) return full[1] + (/platforms/i.test(full[1]) ? ' logo headquarters' : '');
+    // Javob boshidagi to'liq ism: "mark zuck" -> "Mark Zuckerberg"
+    const lead = a.match(/^([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s*(?:\(|—|-|,)/);
+    if (lead) { const et=ent.toLowerCase().split(/\s+/), lt=lead[1].toLowerCase().split(/\s+/);
+      if (et.every((w,i)=> lt[i] && (lt[i].startsWith(w) || w.startsWith(lt[i])))) return lead[1]; }
     return ent; // Elon Musk
   }
   if (name) return (name + ' ' + place).trim();
@@ -750,14 +754,16 @@ function officialOgImages(messages, question, answerText) {
   }
   return dedupeImages(out.sort((a,b)=>b._score-a._score), 1).slice(0,4).map(({_score,...rest})=>rest);
 }
-async function factualImages(question, answerText, deadline, messages) {
+async function factualImages(question, answerText, deadline, messages, earlyImgSearch) {
   try {
     const query = factualImageQuery(question, answerText);
     if (!query) return [];
     const og = officialOgImages(messages, question, answerText);
-    if (og.length >= 3) return og;
-    if (deadline && deadline-Date.now()<2500) return og;
-    const imgs = await Promise.race([searchImages(query, 8), new Promise(r=>setTimeout(()=>r([]), Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500))))]);
+    if (og.length >= 3 && !earlyImgSearch) return og;
+    // Rasm qidiruvi sahifa o'qish bilan PARALLEL boshlangan bo'lsa kutamiz
+    // (deadline yaqin bo'lsa ham — u allaqachon ishlab bo'lgan bo'ladi)
+    const waitMs = earlyImgSearch ? 3000 : Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500));
+    const imgs = await Promise.race([earlyImgSearch || searchImages(query, 8), new Promise(r=>setTimeout(()=>r([]), waitMs))]);
     // Rasm qidiruvidan ham faqat rasmiy domenlar (gov/kun/daryo/gazeta/qalampir/uza)
     const officialQ = isUzOfficialQuery(question);
     const poolImgs = officialQ ? (imgs||[]).filter(im => OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.page||im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()) || OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})())) : (imgs||[]);
@@ -808,6 +814,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const emitFactualDeadline = async () => {
       const det = extractiveAnswerDetailed(messages, lastUserText);
       const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
+      try { const fimgs = await factualImages(lastUserText, text, Date.now()+3000, messages); if (fimgs.length) send({ type:'images', images:fimgs, factual:true }); } catch(e) {}
       send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
       for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
       messages.push({ role:'assistant', content:text });
@@ -828,6 +835,8 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         const t0 = Date.now();
         send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: isUzOfficialQuery(q0) ? 'Kun.uz / Gazeta.uz / Daryo.uz / Gov.uz / Bing' : 'Wikipedia / Bing / DuckDuckGo', args: { query: q0.slice(0,120) } });
         const fbId = 'srv' + Date.now();
+        // Rasmlar qidiruv/sahifa o'qish bilan PARALLEL (deadline'da rasmsiz qolmaslik uchun)
+        const earlyImgSearch = searchImages(factualImageQuery(q0, ''), 8).catch(()=>[]);
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: q0, count: 6 } }] });
         try {
           const out = await execute(req.userId, 'web_search', { query: q0, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: 7000, onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
@@ -851,7 +860,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           const det = extractiveAnswerDetailed(messages, q0);
           if (det && det.strong) {
             send({ type: 'thinking', label: 'Rasmlarini topyapman...' });
-            const fimgs = await factualImages(q0, det.text, turnDeadline, messages);
+            const fimgs = await factualImages(q0, det.text, turnDeadline, messages, earlyImgSearch);
             if (fimgs.length) send({ type: 'images', images: fimgs, factual: true }); // hotlink, R2 yo'q
             send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
             const text = cleanAnswer(det.text);
@@ -861,7 +870,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
             return res.end();
           }
           if (turnDeadline - Date.now() < 4500) {
-            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline, messages); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
+            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline, messages, earlyImgSearch); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
             const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });

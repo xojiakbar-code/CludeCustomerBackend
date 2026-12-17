@@ -28,3 +28,11 @@ test('official og images current turn only',()=>{
  const out=_test.officialOgImages(msgs,'buloqboshi tumani hokimi kim',"Furqatbek Bo'taxonov tayinlandi");
  assert.equal(out.length,1); assert.match(out[0].url,/storage\.kun/);
 });
+test('mark zuck full name + wikipedia thumb images',()=>{
+ assert.equal(_test.factualImageQuery('mark zuck kim','Mark Zuckerberg (Mark Elliot Zuckerberg) — amerikalik milliarder [1].'),'Mark Zuckerberg');
+ const msgs=[{role:'user',content:'mark zuck kim'},{role:'tool',name:'web_search',content:{results:[{n:1,domain:'en.wikipedia.org',title:'Mark Zuckerberg',snippet:'Mark Zuckerberg born',image:'https://upload.wikimedia.org/zuck.jpg',url:'https://en.wikipedia.org/wiki/Mark_Zuckerberg'}]}}];
+ const out=_test.officialOgImages(msgs,'mark zuck kim','Mark Zuckerberg (Mark Elliot Zuckerberg) — amerikalik [1].');
+ assert.equal(out.length,1); assert.match(out[0].url,/wikimedia/);
+ const f=_test.filterFactualImages([{url:'https://a.com/z.jpg',title:'Mark Zuckerberg Meta CEO',width:600,height:800}],'Mark Zuckerberg');
+ assert.equal(f.length,1);
+});
