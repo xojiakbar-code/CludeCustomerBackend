@@ -213,6 +213,7 @@ const TOOLS = [
   { name: 'add_subject', icon: 'book-plus', write: true, label: 'Yangi fan qo\'shayapman', source: 'Fanlar', description: 'Yangi fan.', schema: S({ name: str('Fan nomi'), price: num('Narxi') }, ['name']) },
   { name: 'edit_record', icon: 'pen-line', write: true, label: 'Yozuvni tahrirlayapman', source: 'CRM', description: 'O\'quvchi/o\'qituvchi/xodim/guruh asosiy maydonlarini tahrirlash.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group'] }, idOrName: str('ID yoki ism'), fullName: str('Yangi ism'), phone: str('Telefon'), email: str('Email'), subject: str('Fan'), position: str('Lavozim'), amount: num('Oylik to\'lov/maosh'), status: str('active/inactive/frozen'), name: str('Guruh nomi') }) },
   { name: 'add_payment', icon: 'wallet', write: true, label: 'To\'lov yozayapman', source: 'To\'lovlar', description: 'To\'lov qo\'shish: student_fee (o\'quvchi), teacher_salary, staff_salary, other_income (boshqa daromad).', schema: S({ type: { type: 'string', enum: ['student_fee', 'teacher_salary', 'staff_salary', 'other_income'] }, personIdOrName: str('Shaxs id/ismi (other_income da kerak emas)'), amount: num('Summa so\'m'), method: str('cash/click/payme/paynet/uzum/uzcard/humo/visa/mastercard/applepay/googlepay/other'), note: str('Izoh') }, ['amount']) },
+  { name: 'edit_payment', icon: 'pen-line', write: true, label: "To'lovni tahrirlayapman", source: "To'lovlar", description: "Mavjud to'lovni TAHRIRLASH (yangi yaratmaydi): usulni o'zgartirish cash/click/payme/paynet/uzum/uzcard/humo/visa/mastercard/applepay/googlepay/other, izoh/holat. Eng oxirgi mos to'lov olinadi.", schema: S({ personIdOrName: str('Shaxs id/ismi (bo\'sh = eng oxirgi to\'lov)'), paymentId: str("To'lov id (aniq bo'lsa)"), amount: num('Mos summa (aniqlash uchun)'), method: str('Yangi usul: cash/click/payme/paynet/uzum/uzcard/humo/visa/mastercard/applepay/googlepay/other'), note: str('Yangi izoh'), status: str('paid/unpaid') }) },
   { name: 'mark_attendance', icon: 'calendar-check', write: true, label: 'Davomat belgilayapman', source: 'Davomat', description: 'Davomat: present=keldi, absent=kelmadi, absent_reason=sababli.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff'] }, personIdOrName: str('Shaxs'), status: { type: 'string', enum: ['present', 'absent', 'absent_reason'] }, date: str('YYYY-MM-DD, default bugun'), reason: str('Sabab') }, ['personIdOrName']) },
   { name: 'add_notification', icon: 'bell-plus', write: true, label: 'Bildirishnoma yozayapman', source: 'Bildirishnomalar', description: 'O\'ziga bildirishnoma qo\'shish.', schema: S({ title: str('Sarlavha'), message: str('Matn') }) },
   { name: 'delete_record', icon: 'trash-2', write: true, danger: true, label: 'Yozuvni o\'chirayapman', source: 'CRM', description: 'O\'CHIRISH: student/teacher/staff/group/subject/payment.', schema: S({ kind: { type: 'string', enum: ['student', 'teacher', 'staff', 'group', 'subject', 'payment'] }, idOrName: str('ID yoki ism') }, ['kind', 'idOrName']) },
@@ -320,7 +321,9 @@ function normalizeToolArgs(name, args) {
   if (name === 'fetch_page') alias('url', 'link', 'href', 'page');
   if ((name === 'get_profile' || name === 'edit_record' || name === 'delete_record') && !a.kind) a.kind = 'student';
   if (name === 'mark_attendance') { if (!a.kind) a.kind = 'student'; if (!a.status) a.status = 'present'; }
-  if (name === 'add_payment') { alias('method', 'paymentMethod', 'paymentmethod', 'usul', 'tolovUsuli'); a.method = normalizeMethodValue(a.method); if (!a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income'; }
+  if (name === 'add_payment' || name === 'edit_payment') { alias('method', 'paymentMethod', 'paymentmethod', 'newMethod', 'usul', 'tolovUsuli', 'yangiUsul'); a.method = normalizeMethodValue(a.method); if (a.oldMethod) a.oldMethod = normalizeMethodValue(a.oldMethod); }
+  if (name === 'add_payment' && !a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income';
+  if (name === 'edit_payment') alias('paymentId', 'payment_id', 'tolovId');
   if (name === 'add_staff') { if (!a.position) a.position = 'Xodim'; if (a.salary === undefined) a.salary = 0; }
   if (name === 'add_notification') { if (!a.title) a.title = 'Bildirishnoma'; if (!a.message) a.message = a.title; }
   if (name === 'chart_data') {
@@ -336,7 +339,7 @@ function describeAction(name, rawArgs = {}) {
   const a = normalizeToolArgs(name, rawArgs);
   const amt = a.amount || a.monthlyPayment || a.salary;
   const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
-  return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${name === 'add_payment' && a.method ? ' — ' + (METHOD_LABELS[a.method] || a.method) : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
+  return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${name === 'add_payment' && a.method ? ' — ' + (METHOD_LABELS[a.method] || a.method) : ''}${name === 'edit_payment' && a.method ? ' — usul: ' + (a.oldMethod ? (METHOD_LABELS[a.oldMethod] || a.oldMethod) + ' → ' : '') + (METHOD_LABELS[a.method] || a.method) : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
 }
 
 // ── Qidiruv iqtisodi: bitta turnda odatda 1 ta web_search (Groq TPM tejash) ──
@@ -381,6 +384,41 @@ function compactSearchData(query, results, cap = 1800) {
     longest.snippet = longest.snippet.slice(0, Math.floor(longest.snippet.length * 0.7));
   }
   return data;
+}
+
+
+// Mavjud to'lovni topish: id aniq bo'lsa o'sha, aks holda shaxsning (yoki umuman)
+// eng oxirgi to'lovi; amount berilsa summasi mos kelgani afzal.
+async function findPaymentForEdit(userId, a = {}) {
+  const pays = (await allPayments(userId)).slice()
+    .sort((x, y) => String(payDate(y) || '').localeCompare(String(payDate(x) || '')));
+  if (!pays.length) throw new Error("Tahrirlash uchun to'lov topilmadi");
+  let pool = pays;
+  if (a.paymentId) {
+    pool = pays.filter(p => String(rowId(p)) === String(a.paymentId));
+    if (!pool.length) throw new Error("To'lov topilmadi: " + a.paymentId);
+  } else if (a.personIdOrName) {
+    const [st, te, sf] = await Promise.all([fetchTenant('students', userId), fetchTenant('teachers', userId), fetchTenant('staff', userId)]);
+    const people = [...st, ...te, ...sf];
+    const ids = new Set(match(people, a.personIdOrName).map(r => String(rowId(r))));
+    if (people.some(r => String(rowId(r)) === String(a.personIdOrName))) ids.add(String(a.personIdOrName));
+    if (ids.size) {
+      const byPerson = pays.filter(p => ['studentid','teacherid','staffid'].some(k => ids.has(String(pick(p, k, k.replace('id','Id'))))));
+      if (byPerson.length) pool = byPerson;
+    }
+  }
+  if (a.amount && money(a.amount) > 0) {
+    const byAmount = pool.filter(p => money(p.amount) === money(a.amount));
+    if (byAmount.length) pool = byAmount;
+  }
+  return pool[0];
+}
+function isEditPaymentText(text) {
+  const t = String(text || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  const edit = /o'zgartir|ozgartir|tahrir|almashtir|o'zgartirib|tahrirlab|edit|change|измен|помен/.test(t);
+  const pay = /to'lov|tolov|usul|payment|method|оплат|способ/.test(t) || !!parsePaymentMethod(t);
+  const addOnly = /qo'sh|qosh|yangi to'lov|to'lov yoz|to'lov kirit/.test(t) && !edit;
+  return edit && pay && !addOnly;
 }
 
 async function execute(userId, name, rawArgs = {}, ctx = {}) {
@@ -537,6 +575,18 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
         await applyPaymentToOldestDebts({ adminId: userId, entityType: a.type === 'teacher_salary' ? 'teacher' : 'student', entityId: a.type === 'teacher_salary' ? row.teacherid : row.studentid, amount: row.amount, paymentId: row.id, paidAt: now }).catch(() => {});
       }
       return { data: row, summary: `To'lov yozildi: ${fmt(a.amount)} (${a.type}, ${METHOD_LABELS[a.method || 'cash']})` };
+    }
+    case 'edit_payment': {
+      if (!a.method && a.note === undefined && !a.status) throw new Error("Nima o'zgartirish kerakligini ayting (masalan: usulini Click ga o'zgartir)");
+      const row = await findPaymentForEdit(userId, a);
+      const oldMethod = methodKey(row);
+      const patch = { updatedat: now };
+      if (a.method) patch.paymentmethod = a.method;
+      if (a.note !== undefined) patch.note = a.note;
+      if (a.status) patch.status = a.status;
+      await safeWrite({ table: row._staff ? 'staffpayments' : 'payments', op: 'update', id: rowId(row), payload: patch });
+      const change = a.method ? `usul ${METHOD_LABELS[oldMethod] || oldMethod} → ${METHOD_LABELS[a.method] || a.method}` : 'tahrirlandi';
+      return { data: { id: String(rowId(row)), amount: money(row.amount), oldMethod, newMethod: a.method || oldMethod }, summary: `To'lov tahrirlandi (${fmt(row.amount)}): ${change}` };
     }
     case 'mark_attendance': {
       const table = TABLES[a.kind];
@@ -768,4 +818,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage, parsePaymentMethod, normalizeMethodValue, METHOD_LABELS };
+module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage, parsePaymentMethod, normalizeMethodValue, METHOD_LABELS, isEditPaymentText, findPaymentForEdit };

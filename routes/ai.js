@@ -7,7 +7,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
-const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, parsePaymentMethod, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
+const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, parsePaymentMethod, isEditPaymentText, findPaymentForEdit, METHOD_LABELS, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { fixUzTypos, cleanGeneralQuery, isUzOfficialQuery } = require('../services/webSearch');
@@ -257,7 +257,8 @@ function verifyAction(userId, token) {
 const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o'quvchi, o'qituvchi, xodim, guruh, fan, to'lov, davomat, hisobot). Isming so'ralsa "Men Luna" deb javob ber.
 - Salomlashish va oddiy savollarga vositasiz, rejasiz, to'g'ridan-to'g'ri qisqa javob ber.
 - "plan" faqat murakkab/ko'p bosqichli yoki yozish vazifasida: birinchi vosita(lar) bilan BIR javobda chaqir, 2-5 qadam, qadamlar FAQAT o'zbekcha (vosita nomini yozma). Oddiy grafik/qidiruv/rasm/o'qishda plan chaqirma.
-- To'lov usulini foydalanuvchi aytgani kabi add_payment methodga yoz: uzum=Uzum, click=Click, payme=Payme, paynet=Paynet, humo=Humo, uzcard=Uzcard, visa=Visa, mastercard=Mastercard, applepay, googlepay, naqd=cash. Uzum deganda HECH QACHON cash yozma.
+- To'lov usullari (hammasi): naqd=cash, click=Click, payme=Payme, paynet=Paynet, uzum=Uzum, uzcard=Uzcard, humo=Humo, visa=Visa, mastercard=Mastercard, applepay=Apple Pay, googlepay=Google Pay, boshqa=other. Foydalanuvchi aytgan usulni methodga aynan yoz (Uzum deganda HECH QACHON cash yozma).
+- TAHRIRLASH vs QO'SHISH: "o'zgartir/tahrirla/almashtir" + to'lov/usul bo'lsa (masalan "to'lov usulini click ga o'zgartirib qo'y") — bu MAVJUD to'lovni edit_payment bilan o'zgartirish, add_payment bilan YANGI to'lov YARATMA. edit_paymentga yangi methodni ber, shaxs/summa aytilsa qo'sh; aytilmasa eng oxirgi to'lov olinadi.
 - Bir nechta yozish amali bo'lsa HAMMASINI bitta javobda parallel chaqir (masalan 5 o'quvchi = 5 ta add_student bitta javobda) — tasdiq bitta kartada bir marta so'raladi. Bittadan ketma-ket chaqirma.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
 - URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
@@ -265,7 +266,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - generate_image promptini HAR DOIM batafsil INGLIZCHA yoz (o'zbekcha yozma): mavzu, sahna, uslub, yorug'lik aniq bo'lsin (masalan: 'modern education center classroom interior, students and teacher at desks, bookshelves, bright natural light, photorealistic, no text'). Foydalanuvchi yozuv so'ramasa rasmdagi matn/logotip yozuvini so'rama.
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
-- CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
+- CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
 - Foydalanuvchi uzun kod qo'ysa u fayl bo'lib keladi ([Qo'yilgan fayl: App.jsx ...] + kod bloki): fayl mazmunini o'qib, savolga o'sha kod bo'yicha javob ber, xato bo'lsa tuzatilgan variantini to'liq yoz. Kod uchun web_search kerak emas.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM grafigi (to'lov usullari ulushi, oylik daromad/zarar, guruhlar to'lishi, davomat foizi) bo'lsa chart_data chaqir va qaytgan type/title/labels/series/unitni make_chartga AYNAN ber — ro'yxatni o'zing hisoblama, CRM raqamini to'qima. Boshqa CRM hisoboti bo'lsa o'qish vositasidan haqiqiy raqam ol. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
@@ -285,7 +286,7 @@ function compactSchema(sch) {
 const compactTool = t => ({ ...t, description: String(t.description || '').slice(0, 90), schema: compactSchema(t.schema) });
 const SEARCH_TOOLS = ['search_students', 'search_teachers', 'search_staff', 'search_groups', 'search_subjects'];
 const READ_TOOLS = ['dashboard_summary', ...SEARCH_TOOLS, 'get_profile', 'list_payments', 'reports_summary', 'list_debtors', 'attendance_by_date', 'list_notifications', 'group_fill'];
-const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'mark_attendance', 'add_notification', 'delete_record'];
+const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'edit_payment', 'mark_attendance', 'add_notification', 'delete_record'];
 // Kod/uzun javob so'ralganini aniqlash — chiqish limiti oshiriladi, kod kesilmaydi
 // Qo'yilgan fayl bloklari routing tahlilidan chiqariladi (kod ichidagi so'zlar
 // "yangi mijoz qo'sh" kabi yozish/qidiruv niyati deb adashmasin)
@@ -364,7 +365,8 @@ function selectTools(messages) {
     if (/xodim|staff/.test(t)) specific.push('search_staff', 'add_staff');
     if (/guruh|group/.test(t)) specific.push('search_groups', 'search_teachers', 'add_group');
     if (/fan|subject/.test(t)) specific.push('search_subjects', 'add_subject');
-    if (/to'lov|tolov|maosh|pul|payment/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'add_payment');
+    if (isEditPaymentText(t)) specific.push('list_payments', 'search_students', 'search_teachers', 'search_staff', 'edit_payment');
+    else if (/to'lov|tolov|maosh|pul|payment/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'add_payment');
     if (/davomat|dars|keldi|kelmadi|sababli/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'mark_attendance');
     if (/bildirish/.test(t)) specific.push('add_notification');
     if (/tahrir|yangila|o'zgartir|almashtir/.test(t)) specific.push(...SEARCH_TOOLS, 'edit_record');
@@ -907,7 +909,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         if (claimsImpossible && missingWrites && !expanded) {
           expanded = true;
           tools = TOOLS.map(compactTool);
-          messages.push({ role: 'user', content: "[Ichki ko'rsatma: barcha yozish vositalari (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_record, delete_record) endi mavjud. 'Vosita yo'q' demasdan, vazifani vositalar bilan bajar.]" });
+          messages.push({ role: 'user', content: "[Ichki ko'rsatma: barcha yozish vositalari (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_payment, edit_record, delete_record) endi mavjud. 'Vosita yo'q' demasdan, vazifani vositalar bilan bajar.]" });
           injectedIdx = messages.length - 1;
           continue;
         }
@@ -954,7 +956,12 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         const tool = toolByName[call.name];
         if (!tool) { messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: 'Noma\'lum vosita' } }); continue; }
         call.args = normalizeToolArgs(call.name, call.args);
-        if (call.name === 'add_payment') { const m = parsePaymentMethod(lastUserText); if (m) call.args.method = m; }
+        // "usulini click ga o'zgartir" — model add_payment chaqirsa ham tahrirlashga aylantiramiz (yangi to'lov yaratilmaydi)
+        if (call.name === 'add_payment' && isEditPaymentText(lastUserText)) call.name = 'edit_payment';
+        if (call.name === 'add_payment' || call.name === 'edit_payment') { const m = parsePaymentMethod(lastUserText); if (m) call.args.method = m; }
+        if (call.name === 'edit_payment' && !call.args.oldMethod) {
+          try { const row = await findPaymentForEdit(req.userId, call.args); call.args.oldMethod = String(row.paymentmethod || row.paymentMethod || 'other').toLowerCase().replace(/[\s_-]/g, ''); if (!call.args.amount) call.args.amount = Number(row.amount) || undefined; } catch (_) {}
+        }
         if (call.name === 'plan') {
           send({ type: 'plan', steps: normalizePlanSteps(call.args) });
           messages.push({ role: 'tool', toolCallId: call.id, name: 'plan', content: { ok: true } });
@@ -1092,4 +1099,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages, officialOgImages, dedupeImages, imageKey };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages, officialOgImages, dedupeImages, imageKey };
