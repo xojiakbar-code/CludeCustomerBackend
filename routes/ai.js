@@ -527,7 +527,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
     for (let iter = 0; iter < 8; iter++) {
       // "Reja tuzayapman" faqat eng boshida; qadamlar bajarilgach (tasdiqdan keyin ham) — davom/yakun
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
-      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : 'Reja tuzayapman...' });
+      if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? 'Internetdan qidiryapman...' : 'Reja tuzayapman...') });
       const { r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens });
       if (!r.toolCalls.length) {
         // Kod/javob limitda kesilgan (yoki kod bloki yopilmagan) — avtomatik davom ettirish
