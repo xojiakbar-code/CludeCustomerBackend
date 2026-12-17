@@ -274,11 +274,11 @@ router.post('/logo', authAdminCustomer, uploadLimiter, upload.single('logo'), as
         if (!req.file) return res.status(400).json({ success: false, message: 'Fayl yuklanmadi!' });
 
         const allowedTypes = [
-            'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif',
-            'video/mp4', 'video/webm'
+            'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/avif', 'image/gif',
+            'video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'
         ];
         if (!allowedTypes.includes(req.file.mimetype)) {
-            return res.status(400).json({ success: false, message: 'Faqat JPEG, PNG, WEBP, GIF yoki MP4/WEBM!' });
+            return res.status(400).json({ success: false, message: 'Faqat JPEG, PNG, WEBP, AVIF, GIF yoki MP4/WEBM/MOV/M4V!' });
         }
 
         const user = await getUserById(req.userId);
@@ -335,11 +335,11 @@ router.post('/avatar', authAdminCustomer, uploadLimiter, upload.single('avatar')
         if (!req.file) return res.status(400).json({ success: false, message: 'Rasm yuklanmadi!' });
 
         const allowedTypes = [
-            'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif',
-            'video/mp4', 'video/webm'
+            'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/avif', 'image/gif',
+            'video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'
         ];
         if (!allowedTypes.includes(req.file.mimetype)) {
-            return res.status(400).json({ success: false, message: 'Faqat JPEG, PNG, WEBP, GIF yoki MP4/WEBM!' });
+            return res.status(400).json({ success: false, message: 'Faqat JPEG, PNG, WEBP, AVIF, GIF yoki MP4/WEBM/MOV/M4V!' });
         }
 
         const user = await getUserById(req.userId);
