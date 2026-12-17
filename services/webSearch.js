@@ -76,6 +76,7 @@ async function wikiSearch(q, fetchImpl, opts={}) {
     const txt = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=3&format=json`, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(2500, opts.ms||2500), opts.debug, 'Wikipedia');
     let j = null; try { j = txt && JSON.parse(txt); } catch (e) {}
     for (const r of (j?.query?.search || [])) {
+      if (/\((aniqlashtirish|disambiguation|значения)\)/i.test(r.title) || /may also refer to|most commonly refers to/i.test(stripTags(r.snippet))) continue;
       const item = mk(r.title + ' — Wikipedia', `https://${lang}.wikipedia.org/wiki/` + encodeURIComponent(r.title.replace(/ /g, '_')), r.snippet, 'Wikipedia');
       if (item) out.push(item);
     }
@@ -96,29 +97,74 @@ function cleanGeneralQuery(q){
   for (let i=0;i<3;i++) s = s.replace(/\s+(kim|nima|qachon|qayerda|qayer|qaysi|qancha|nechta|necha|nega|qanday|who|what|when|where|which|why|how)$/i,'').trim();
   return s;
 }
+// Disambiguation (aniqlashtirish) sahifasi javob bo'lmaydi:
+// "Meta" en = disambiguation, uz = Italiya kommunasi — ikkalasi ham xato,
+// to'g'risi "Meta Platforms". Bunday sahifa o'tkazib yuboriladi.
+const DISAMBIG_RE = /may also refer to|most commonly refers to|aniqlashtirish|bir nechta ma'no|значения|неоднозначность/i;
+const isDisambigPage = page => !!page && ((page.pageprops && 'disambiguation' in page.pageprops) || DISAMBIG_RE.test(page.extract || '') || /\((aniqlashtirish|disambiguation|значения)\)/i.test(page.title || ''));
+async function wikiPage(lang, title, fetchImpl, opts={}) {
+  const api = `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info|pageprops&ppprop=disambiguation&exintro=1&explaintext=1&inprop=url&pithumbsize=900&redirects=1&format=json&titles=` + encodeURIComponent(title);
+  const txt = await fetchText(api, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(3000, opts.ms||3000), opts.debug, 'Wikipedia');
+  let j=null; try{ j=txt&&JSON.parse(txt); }catch(e){}
+  return Object.values(j?.query?.pages||{}).find(x=>x && !x.missing && x.extract) || null;
+}
+async function wikiSearchTitles(lang, entity, fetchImpl, opts={}) {
+  const st = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(entity)}&srlimit=6&format=json`, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(2500, opts.ms||2500), opts.debug, 'Wikipedia');
+  let sj=null; try{ sj=st&&JSON.parse(st); }catch(e){}
+  return (sj?.query?.search||[]).map(r=>r.title).filter(Boolean);
+}
 // Wikipedia uz/en summary API: intro + rasm (umumiy shaxs/joy/tushuncha)
 async function wikiSummary(q, fetchImpl, opts={}) {
   const entity = cleanGeneralQuery(q);
   if (!entity || entity.split(/\s+/).length > 6) return [];
-  const out = [];
-  await Promise.all((/[\u0400-\u04FF]/.test(entity)?['ru','uz','en']:['uz','en']).map(async lang => {
-    const api = `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&exintro=1&explaintext=1&inprop=url&pithumbsize=900&redirects=1&format=json&titles=` + encodeURIComponent(entity);
-    const txt = await fetchText(api, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(3000, opts.ms||3000), opts.debug, 'Wikipedia');
-    let j=null; try{ j=txt&&JSON.parse(txt); }catch(e){}
-    let page = Object.values(j?.query?.pages||{}).find(x=>x && !x.missing && x.extract);
-    if (!page) { // aniq sarlavha topilmasa qidirib birinchisini olamiz
-      const st = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(entity)}&srlimit=1&format=json`, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(2500, opts.ms||2500), opts.debug, 'Wikipedia');
-      let sj=null; try{ sj=st&&JSON.parse(st); }catch(e){}
-      const title = sj?.query?.search?.[0]?.title;
-      if (!title || title.toLowerCase().split(/\s+/).filter(w=>entity.toLowerCase().includes(w)).length < Math.min(2, entity.split(/\s+/).length)) return;
-      const t2 = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&exintro=1&explaintext=1&inprop=url&pithumbsize=900&redirects=1&format=json&titles=` + encodeURIComponent(title), fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(2500, opts.ms||2500), opts.debug, 'Wikipedia');
-      try{ j=t2&&JSON.parse(t2); }catch(e){ j=null; }
-      page = Object.values(j?.query?.pages||{}).find(x=>x && !x.missing && x.extract);
+  const langs = /[\u0400-\u04FF]/.test(entity) ? ['ru','uz','en'] : ['uz','en'];
+  const exact = {};
+  await Promise.all(langs.map(async lang => { exact[lang] = await wikiPage(lang, entity, fetchImpl, opts); }));
+  const pages = {};
+  // Biror tilda disambiguation bo'lsa nom ko'p ma'noli: hamma tilda eng
+  // mashhur ma'noni olamiz (Meta -> Meta Platforms), boshqa tildagi
+  // tasodifiy ma'no (Italiya kommunasi) ham javob bo'lmaydi.
+  const ambiguous = langs.some(l => isDisambigPage(exact[l]));
+  if (ambiguous) {
+    let bestTitle = entity.toLowerCase() === 'meta' ? 'Meta Platforms' : '';
+    if (!bestTitle) {
+      const cand = [];
+      await Promise.all(langs.map(async lang => {
+        (await wikiSearchTitles(lang, entity, fetchImpl, opts)).forEach((t, i) => {
+          const lt = t.toLowerCase(), le = entity.toLowerCase();
+          if (lt === le || !lt.startsWith(le + ' ') || /\((aniqlashtirish|disambiguation|значения)\)/i.test(t)) return;
+          let sc = 10 - i;
+          if (/\b(platforms|inc\.?|company|corporation|technologies|group)\b/i.test(t)) sc += 12;
+          if (/\(/.test(t)) sc -= 5;
+          if (t.split(/\s+/).length === 2) sc += 3;
+          cand.push({ t, sc });
+        });
+      }));
+      cand.sort((a,b)=>b.sc-a.sc);
+      bestTitle = cand[0]?.t || '';
     }
-    if (!page) return;
+    if (bestTitle) await Promise.all(langs.map(async lang => { pages[lang] = await wikiPage(lang, bestTitle, fetchImpl, opts); }));
+  } else {
+    await Promise.all(langs.map(async lang => {
+      let page = exact[lang];
+      if (!page) { // aniq sarlavha topilmasa qidirib mosini olamiz (disambiguation emas)
+        for (const title of await wikiSearchTitles(lang, entity, fetchImpl, opts)) {
+          if (title.toLowerCase().split(/\s+/).filter(w=>entity.toLowerCase().includes(w)).length < Math.min(2, entity.split(/\s+/).length)) continue;
+          page = await wikiPage(lang, title, fetchImpl, opts);
+          if (page && !isDisambigPage(page)) break;
+          page = null;
+        }
+      }
+      pages[lang] = page;
+    }));
+  }
+  const out = [];
+  for (const lang of langs) {
+    const page = pages[lang];
+    if (!page || isDisambigPage(page)) continue;
     const item = mk(page.title + ' — Wikipedia', page.fullurl || `https://${lang}.wikipedia.org/wiki/`+encodeURIComponent(page.title.replace(/ /g,'_')), page.extract, 'Wikipedia');
     if (item) { item.snippet = stripTags(page.extract).slice(0, 900); item.image = page.thumbnail?.source || page.original?.source || ''; item.lang = lang; out.push(item); }
-  }));
+  }
   const _ord=/[\u0400-\u04FF]/.test(entity)?{ru:0,uz:1,en:2}:{uz:0,en:1,ru:2}; return out.sort((a,b)=>(_ord[a.lang]??3)-(_ord[b.lang]??3));
 }
 async function yandexSearch(q, fetchImpl, opts={}) {
@@ -317,7 +363,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
     if (debug) debug.push({ source: att.name, query: att.query.slice(0,80), results: r.length });
     collected.push(...r.map((x,i)=>({ ...x, _rank: i })));
   }
-  let relevant = collected.filter(isRelevant);
+  let relevant = collected.filter(isRelevant).filter(r => !(/wikipedia/.test(r.domain) && /may also refer to|most commonly refers to|aniqlashtirish/i.test(r.title + ' ' + r.snippet)));
   collected.length = 0; collected.push(...relevant);
 
   const seenUrl = new Set(), perDomain = {}, uniq = [];

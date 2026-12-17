@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search13-audit-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search14-meta-disambig-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -565,12 +565,19 @@ function extractiveAnswerDetailed(messages, question) {
   }
   const sentences = [];
   for (const ch of chunks) {
-    for (const raw of String(ch.text).split(/(?<=[.!?])\s+|\n+/)) {
-      const t = raw.replace(/\s+/g, ' ').trim();
+    for (const raw of String(ch.text).replace(/\b(Inc|Corp|Ltd|Mr|Mrs|Dr|St|U\.S|U\.K)\.\s+/g, '$1\u0001').split(/(?<=[.!?])\s+|\n+/)) {
+      const t = raw.replace(/\u0001/g, '. ').replace(/\s+/g, ' ').trim();
       if (t.length < 25 || t.length > 320) continue;
       if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
+      if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond/i.test(t)) continue; // disambiguation axlati
       const nt = norm(t);
       let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
+      // Savol o'zbekcha bo'lsa javob ham o'zbekcha gapdan olinadi
+      // (Meta: en disambiguation o'rniga uz "Meta Platforms ... kompaniya")
+      if (!/[а-яё]/i.test(String(question||''))) {
+        if (/\b(va|bilan|kompaniya|joylashgan|tomonidan|hisoblanadi|nomi bilan|ilgari|shuningdek)\b/.test(nt)) score += 6;
+        if (/\b(the|an|is|are|formerly|headquartered|commonly|refers)\b/.test(nt)) score -= 6;
+      }
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
       if (/wikipedia/.test(ch.domain||'')) score += 5;
       const keyHits = keys.filter(k=>nt.includes(k.slice(0,Math.max(4,k.length-1)))).length;
@@ -637,7 +644,15 @@ function factualImageQuery(question, answerText) {
   let name = m ? m[1] : '';
   if (name) { const t = name.split(/\s+/).filter(w=>!/vich$|vna$/i.test(w)); if (t.length>=2 && /(ov|ev|ova|eva)$/i.test(t[0])) name = t[1]+' '+t[0]; else name = t.join(' '); }
   const place = (q.match(/([A-Z][a-z']+|\b[a-z']{4,}\b)\s+(?:shahar|tuman)/i)||[])[1] || '';
-  if (!isUzOfficialQuery(question)) return cleanGeneralQuery(question) || q; // Elon Musk
+  if (!isUzOfficialQuery(question)) {
+    const ent = cleanGeneralQuery(question) || q;
+    // Javobdagi to'liq nom: "Meta" -> "Meta Platforms" (logo/HQ rasmi chiqadi,
+    // Italiya xaritasi / tasodifiy logo emas)
+    const esc = ent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const full = a.match(new RegExp('\\b(' + esc + '\\s+(?:Platforms|Inc\\.?|Company|Corporation|Technologies|Group))\\b', 'i'));
+    if (full) return full[1] + (/platforms/i.test(full[1]) ? ' logo headquarters' : '');
+    return ent; // Elon Musk
+  }
   if (name) return (name + ' ' + place).trim();
   return q;
 }
@@ -673,7 +688,7 @@ function filterFactualImages(imgs, query) {
       return { ...im, factual:true, _hit:nameHit*3+placeHit, _name:nameHit, _portrait:portrait, _vid:/vthumb|ytimg|video/i.test(im.url+' '+im.title)?1:0, _hay:hay }; })
     // Ism sarlavha/sahifada bo'lishi SHART (faqat joy nomi yetmaydi —
     // maktab/jamoa rasmi chiqib ketardi); guruh/maktab rasmlari tashlanadi
-    .filter(im => (!nameToks.length || (im._name>=Math.min(2,nameToks.length) || (im._name>=1 && im._hit>=4)) || (/hokim/.test(im._hay) && /tayinland|yangi hokim/.test(im._hay) && im._hit>=1)) && !/maktab|ixtisoslashtirilgan|oquvchi|jamoa|sinf|bogcha|school|classroom/.test(im._hay))
+    .filter(im => ((!nameToks.length && im._hit>=1) || (im._name>=Math.min(2,nameToks.length) || (im._name>=1 && im._hit>=4)) || (/hokim/.test(im._hay) && /tayinland|yangi hokim/.test(im._hay) && im._hit>=1)) && !/maktab|ixtisoslashtirilgan|oquvchi|jamoa|sinf|bogcha|school|classroom|location_map|italy|sardinia/.test(im._hay))
     .sort((a,b)=> (b._name-a._name) || (b._portrait-a._portrait) || (b._hit-a._hit) || (a._vid-b._vid));
   return dedupeImages(sorted, 1).slice(0,4).map(({_hit,_vid,_name,_portrait,_hay,...rest})=>rest);
 }
