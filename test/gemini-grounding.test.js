@@ -70,3 +70,11 @@ test('callGemini grounding siz: functionDeclarations qoladi, sources bo\'sh', as
   assert.equal(sentBody.tools[0].functionDeclarations[0].name, 'web_search');
   assert.deepEqual(r.sources, []);
 });
+
+test('groundingModels: lite tanlansa ham Hydrogen -> 3.8 Flash', () => {
+  const { groundingModels, groundingErrorUz } = require('../services/aiProviders');
+  assert.deepEqual(groundingModels('gemini-3.5-flash-lite'), ['gemini-4-hydrogen', 'gemini-3.8-flash']);
+  assert.deepEqual(groundingModels('gemini-3.8-flash'), ['gemini-3.8-flash', 'gemini-4-hydrogen']);
+  assert.match(groundingErrorUz({ timeout: true, timeoutMs: 12000 }, 'gemini-4-hydrogen'), /12 soniyada.*vaqt tugadi/);
+  assert.match(groundingErrorUz({ status: 503 }, 'gemini-3.8-flash'), /band \(503\)/);
+});

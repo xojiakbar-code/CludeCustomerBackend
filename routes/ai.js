@@ -8,7 +8,7 @@ const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE } = require('../services/aiTools');
-const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS } = require('../services/aiProviders');
+const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { uploadToR2, isR2Configured } = require('../config/r2');
 
@@ -52,7 +52,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'grounding2-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'grounding3-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -438,12 +438,14 @@ function fallbackModel(provider, model) {
 }
 const sleep = ms => new Promise(rs => setTimeout(rs, ms));
 // 429: kutib qayta urinish (jonli xabar bilan), keyin boshqa modelga o'tish
-async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl, maxTokens, lang, googleSearch, extraSystem }) {
+async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl, maxTokens, lang, googleSearch, extraSystem, timeoutMs, deadlineAt, noRetry }) {
   let cur = model, retries = 0, totalWait = 0, validationRetried = false; const triedModels = new Set([model]);
   let curTools = tools, curSystem = systemFor82(lang) + (extraSystem || '');
   for (;;) {
     try {
-      const r = await callProvider({ provider, model: cur, key, system: curSystem, messages, tools: curTools, fetchImpl, maxTokens, googleSearch });
+      const leftMs = deadlineAt ? deadlineAt - Date.now() : null;
+      if (leftMs !== null && leftMs < 800) { const te = new Error('Vaqt tugadi'); te.timeout = true; te.timeoutMs = timeoutMs || 0; throw te; }
+      const r = await callProvider({ provider, model: cur, key, system: curSystem, messages, tools: curTools, fetchImpl, maxTokens, googleSearch, timeoutMs: leftMs !== null ? Math.min(timeoutMs || leftMs, leftMs) : timeoutMs });
       return { r, modelUsed: cur };
     } catch (e) {
       // Vosita sxemasi validatsiyasi 400: bir marta plan vositasiz + tuzatish ko'rsatmasi bilan qayta urinish
@@ -455,9 +457,10 @@ async function callWithRetry({ provider, model, key, messages, tools, send, slee
         continue;
       }
       const busy = e.unavailable || e.status === 503;
+      if (noRetry || e.timeout) throw e;
       if (e.status !== 429 && !busy) throw e;
       const wait = busy ? Math.min(8, Math.max(2, e.retryAfterSec || (retries + 1) * 2)) : (e.retryAfterSec || 20);
-      if (retries < 3 && wait <= 45 && totalWait + wait <= 90) {
+      if (retries < 3 && wait <= 45 && totalWait + wait <= 90 && (!deadlineAt || Date.now() + wait*1000 + 3000 < deadlineAt)) {
         if (send) send({ type: 'wait', seconds: wait, message: busy ? `Model band — ${wait} soniya kutib qayta urinyapman...` : `Limit: ${wait} soniya kutib qayta urinyapman...` });
         await (sleepImpl || sleep)(wait * 1000);
         retries++; totalWait += wait; continue;
@@ -532,6 +535,9 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
     let groundingTried = false, groundedSources = [];
     const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
+    // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
+    const turnStart = Date.now();
+    const turnDeadline = factualQ ? turnStart + 29000 : null;
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
     for (let iter = 0; iter < 8; iter++) {
@@ -542,24 +548,54 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       if (useGrounding && !groundingTried && iter === 0) {
         groundingTried = true;
         const t0 = Date.now();
+        // Grounding byudjeti 20s; fallback+yakuniy javobga kamida 9s qoldiramiz
+        const groundingDeadline = Math.min(t0 + 20000, (turnDeadline || t0 + 29000) - 11000); // fallback qidiruv+yakuniy javobga 11s
+        const gModels = groundingModels(model);
+        const reasons = [];
         send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Google Search', args: { query: lastUserText.slice(0, 120) } });
-        try {
-          const g = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools: [], googleSearch: true, send, maxTokens,
-            extraSystem: "\n- Bu savolga Google Search grounding bilan javob ber: internetdan qidirib, faktlarni manbalar asosida yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Topilmasa aniq ayt, to'qima." });
-          if (g.r.sources?.length && g.r.text && !isTrivialAnswer(g.r.text)) {
-            r = g.r; groundedSources = g.r.sources;
-            turnState.searches.push({ query: (g.r.searchQueries || [])[0] || lastUserText, count: groundedSources.length });
-            send({ type: 'sources', sources: groundedSources });
-            send({ type: 'tool_end', tool: 'web_search', ok: true, summary: groundedSources.length + ' ta manba topildi (Google Search)', durationMs: Date.now() - t0 });
-            executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: groundedSources.length + ' ta manba topildi (Google Search)', ok: true });
-          } else {
-            send({ type: 'tool_end', tool: 'web_search', ok: true, summary: 'Google Search manba bermadi — boshqa manbalardan qidiryapman', durationMs: Date.now() - t0 });
+        for (let gi = 0; gi < gModels.length; gi++) {
+          const remaining = groundingDeadline - Date.now();
+          if (remaining < 2500) { reasons.push('vaqt qolmadi'); break; }
+          // Birinchi modelga ko'proq, ikkinchisiga qolgan vaqt (jami <=20s, 60s timeout yo'q)
+          const attemptMs = gi === 0 && gModels.length > 1 ? Math.min(12000, remaining - 4000) : remaining;
+          try {
+            const g = await callWithRetry({ provider, model: gModels[gi], key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools: [], googleSearch: true, send, maxTokens: Math.min(maxTokens || 900, 900), timeoutMs: attemptMs, deadlineAt: groundingDeadline, noRetry: true,
+              extraSystem: "\n- Bu savolga Google Search grounding bilan javob ber: internetdan qidirib, faktlarni manbalar asosida yoz, har fakt yoniga manba raqamini [1] [2] qilib qo'y. Topilmasa aniq ayt, to'qima." });
+            if (g.r.sources?.length && g.r.text && !isTrivialAnswer(g.r.text)) {
+              r = g.r; groundedSources = g.r.sources;
+              turnState.searches.push({ query: (g.r.searchQueries || [])[0] || lastUserText, count: groundedSources.length });
+              send({ type: 'sources', sources: groundedSources });
+              send({ type: 'tool_end', tool: 'web_search', ok: true, summary: groundedSources.length + ' ta manba topildi (Google Search, ' + gModels[gi] + ')', durationMs: Date.now() - t0 });
+              executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: groundedSources.length + ' ta manba topildi (Google Search)', ok: true });
+              break;
+            }
+            reasons.push(gModels[gi] + ': manba kelmadi');
+          } catch (e) {
+            reasons.push(groundingErrorUz(e, gModels[gi]));
           }
-        } catch (e) {
-          send({ type: 'tool_end', tool: 'web_search', ok: true, summary: 'Google Search ishlamadi — boshqa manbalardan qidiryapman', durationMs: Date.now() - t0 });
+        }
+        if (!r) {
+          send({ type: 'tool_end', tool: 'web_search', ok: true, summary: 'Google Search ishlamadi (' + reasons.join('; ') + ') — boshqa manbalardan qidiryapman', durationMs: Date.now() - t0 });
+          // Fallbackni model qaroriga qoldirmaymiz (vaqt ketadi): server o'zi
+          // ketma-ket qidiradi, natijani vosita natijasi qilib modelga beradi.
+          const fbId = 'fb' + Date.now();
+          const fbT0 = Date.now();
+          send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'DuckDuckGo / Bing / Yandex / Kun.uz / Gov.uz', args: { query: lastUserText.slice(0, 120) } });
+          messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: lastUserText, count: 6 } }] });
+          try {
+            const out = await execute(req.userId, 'web_search', { query: lastUserText, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: Math.max(3000, Math.min(6000, (turnDeadline || Date.now()+11000) - Date.now() - 5000)), onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
+            if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+            send({ type: 'tool_end', tool: 'web_search', ok: true, summary: out.summary, durationMs: Date.now() - fbT0 });
+            executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: out.summary, ok: true });
+            messages.push({ role: 'tool', toolCallId: fbId, name: 'web_search', content: out.data });
+          } catch (e) {
+            send({ type: 'tool_end', tool: 'web_search', ok: false, summary: e.message, durationMs: Date.now() - fbT0 });
+            executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: e.message, ok: false });
+            messages.push({ role: 'tool', toolCallId: fbId, name: 'web_search', content: { error: e.message, note: 'Manba topilmadi deb aniq ayt, to\'qima.' } });
+          }
         }
       }
-      if (!r) ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens }));
+      if (!r) ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens: factualQ ? Math.min(maxTokens || 900, 900) : maxTokens, timeoutMs: turnDeadline ? Math.max(3000, turnDeadline - Date.now()) : undefined, deadlineAt: turnDeadline || undefined, noRetry: !!turnDeadline }));
       if (!r.toolCalls.length) {
         // Kod/javob limitda kesilgan (yoki kod bloki yopilmagan) — avtomatik davom ettirish
         const partText = String(r.text || '');
@@ -647,7 +683,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         const t0 = Date.now();
         send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'sparkles', label: tool.label, source: tool.source, args: call.args });
         try {
-          const out = await execute(req.userId, call.name, call.args, { provider, key, turn: turnState, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
+          const out = await execute(req.userId, call.name, call.args, { provider, key, turn: turnState, searchBudgetMs: turnDeadline ? Math.max(3000, Math.min(6000, turnDeadline - Date.now() - 4500)) : 8000, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
           if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
           if (out.chart) send({ type: 'chart', chart: out.chart });
           if (out.sources?.length) send({ type: 'sources', sources: out.sources });

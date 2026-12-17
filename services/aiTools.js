@@ -558,7 +558,7 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       if (searchGate(ctx.turn, a.query)) {
         return { data: { alreadySearched: true, note: SEARCH_BLOCK_NOTE }, summary: 'Qidiruv takrorlanmadi — oldingi manbalar yetarli', sources: [] };
       }
-      const results = (await webSearch(a.query, Math.min(6, a.count || 6), null, ctx.onProgress)).slice(0, 6);
+      const results = (await webSearch(a.query, Math.min(6, a.count || 6), null, ctx.onProgress, { budgetMs: ctx.searchBudgetMs || 8000 })).slice(0, 6);
       ctx.turn.searches.push({ query: a.query, count: results.length });
       if (!results.length) throw new Error(`"${a.query}" bo'yicha internetda natija topilmadi. Boshqa so'zlar bilan qayta qidirib ko'r yoki bilmasligingni ayt — to'qima.`);
       return {

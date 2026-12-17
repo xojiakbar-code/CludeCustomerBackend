@@ -125,7 +125,7 @@ async function postJson(url, headers, body, fetchImpl, timeoutMs = 60000) {
     let json = null; try { json = JSON.parse(text); } catch (e) {}
     return { status: res.status, json, text, headers: res.headers };
   } catch (e) {
-    if (e.name === 'AbortError') { const te = new Error("AI javobi " + Math.round(timeoutMs/1000) + " soniyada kelmadi. Qayta urining."); te.timeout = true; throw te; }
+    if (e.name === 'AbortError') { const te = new Error("AI javobi " + Math.round(timeoutMs/1000) + " soniyada kelmadi. Qayta urining."); te.timeout = true; te.timeoutMs = timeoutMs; throw te; }
     throw new Error('AI xizmatiga ulanib bo\'lmadi: ' + e.message);
   } finally { clearTimeout(timer); }
 }
@@ -456,4 +456,22 @@ async function listModels({ provider, key: rawKey, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { parseGrounding, GEMINI_FALLBACKS, isUnavailable, enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
+
+// Grounding uchun model tanlovi: Flash-Lite groundingda sekin/qo'llamasligi
+// mumkin — tanlangan model lite/carbon/neon bo'lsa ham Hydrogen, keyin 3.8 Flash.
+function groundingModels(selected) {
+  const m = normalizeModel('gemini', selected);
+  if (m === 'gemini-3.8-flash') return ['gemini-3.8-flash', 'gemini-4-hydrogen'];
+  return ['gemini-4-hydrogen', 'gemini-3.8-flash'];
+}
+function groundingErrorUz(e, model) {
+  const name = model === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : model === 'gemini-3.8-flash' ? 'Gemini 3.8 Flash' : model;
+  if (e?.timeout) return `${name}: Google Search ${Math.round((e.timeoutMs||20000)/1000)} soniyada javob bermadi (vaqt tugadi)`;
+  if (e?.status === 503 || e?.unavailable) return `${name}: model band (503)`;
+  if (e?.status === 429) return `${name}: limit tugadi (429)`;
+  if (e?.status === 400) return `${name}: Google so'rovni rad etdi (400, grounding qo'llanmasligi mumkin)`;
+  if (e?.status === 403) return `${name}: ruxsat yo'q (403, kalit/loyiha cheklovi)`;
+  if (e?.status === 404) return `${name}: model topilmadi (404)`;
+  return `${name}: Google Search xato berdi${e?.status ? ' ('+e.status+')' : ''}`;
+}
+module.exports = { groundingModels, groundingErrorUz, parseGrounding, GEMINI_FALLBACKS, isUnavailable, enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
