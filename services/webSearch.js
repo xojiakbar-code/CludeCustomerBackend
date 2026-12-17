@@ -116,6 +116,61 @@ async function braveSearch(q, fetchImpl, opts={}) {
   return out;
 }
 
+async function bingRssSearch(q, fetchImpl, opts={}) {
+  const xml = await fetchText('https://www.bing.com/search?format=rss&cc=uz&setlang=uz&q=' + encodeURIComponent(q), fetchImpl, { 'Accept-Language': 'uz,ru;q=0.9,en;q=0.8', Referer: 'https://www.bing.com/' }, opts.ms||3000, opts.debug, 'BingRSS');
+  if (!xml) return [];
+  const out=[]; const unCdata=x=>String(x||'').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1');
+  for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const b=m[1];
+    const t=(b.match(/<title>([\s\S]*?)<\/title>/)||[])[1];
+    const l=(b.match(/<link>([\s\S]*?)<\/link>/)||[])[1];
+    const d=(b.match(/<description>([\s\S]*?)<\/description>/)||[])[1];
+    const item=mk(unCdata(t), unCdata(l), unCdata(d), 'Bing');
+    if(item && !/bing\.com/.test(item.domain)) out.push(item);
+  }
+  return out;
+}
+async function ddgHtmlSearch(q, fetchImpl, opts={}) {
+  const html = await fetchText('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), fetchImpl, { Referer:'https://duckduckgo.com/' }, opts.ms||3000, opts.debug, 'DuckDuckGoHTML');
+  if(!html || /anomaly|captcha/i.test(html.slice(0,3000))) return [];
+  const out=[];
+  for(const m of html.matchAll(/<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g)){
+    const item=mk(m[2],m[1],m[3]||'','DuckDuckGo'); if(item&&!/duckduckgo\.com/.test(item.domain)) out.push(item);
+  }
+  return out;
+}
+// Qidiruv tizimlari server IP ni bloklasa: saytlarning o'z qidiruvi
+async function directSiteSearch(q, fetchImpl, opts={}) {
+  const simpleQ = fixUzTypos(q).replace(/\bsite:\S+/g,'').replace(/\bkim\s*\??$/i,'').trim();
+  const sites=[
+    {name:'Kun.uz', url:'https://kun.uz/search?q='+encodeURIComponent(simpleQ), base:'https://kun.uz'},
+    {name:'Gazeta.uz', url:'https://www.gazeta.uz/oz/search/?q='+encodeURIComponent(simpleQ), base:'https://www.gazeta.uz'},
+    {name:'Daryo.uz', url:'https://daryo.uz/search/?q='+encodeURIComponent(simpleQ), base:'https://daryo.uz'},
+  ];
+  const out=[];
+  const slugM = simpleQ.toLowerCase().match(/([a-z']+)\s+tumani/);
+  if (slugM) sites.push({name:'Gov.uz', url:'https://gov.uz/oz/'+slugM[1].replace(/'/g,'')+'/pages/structure', base:'https://gov.uz', govSlug:slugM[1]});
+  await Promise.all(sites.map(async site=>{
+    if(opts.deadline && Date.now()>opts.deadline-800) return;
+    const html=await fetchText(site.url, fetchImpl, {Referer:site.base+'/'}, Math.min(opts.ms||3000, opts.deadline?Math.max(800,opts.deadline-Date.now()):3000), opts.debug, site.name);
+    if(!html) return;
+    if(site.name==='Gov.uz'){
+      if(/hokimligi|Hokimiyat/i.test(html)){ const item=mk(simpleQ.replace(/\s+kim$/i,'')+' hokimligi — Gov.uz', site.url, 'Rasmiy hokimlik sahifasi (rahbariyat tuzilmasi)', 'Gov.uz'); if(item) out.push(item); }
+    } else if(site.name==='Kun.uz'){
+      const un=html.replace(/\\"/g,'"');
+      for(const m of un.matchAll(/"title":"([^"]{8,180})","href":"(\/news\/[^"]+)"/g)){
+        const item=mk(m[1], site.base+m[2], '', 'Kun.uz'); if(item) out.push(item); if(out.length>=8) break;
+      }
+    } else {
+      for(const m of html.matchAll(/<a[^>]+href="(\/[^"#]{8,})"[^>]*>([\s\S]*?)<\/a>/g)){
+        const title=stripTags(m[2]); if(title.length<18) continue;
+        const item=mk(title, site.base+m[1], '', site.name); if(item) out.push(item); if(out.length>=14) break;
+      }
+    }
+  }));
+  return out;
+}
+
 // So'rov variantlari: typo tuzatish + o'zbekcha rasmiy variantlar + inglizcha
 function fixUzTypos(s){
   return String(s||'')
@@ -156,14 +211,14 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const budgetMs = Math.max(2500, Math.min(12000, Number(opts.budgetMs) || 8000));
   const deadline = Date.now() + budgetMs;
   const debug = opts.debug || null;
-  const cacheKey = q.toLowerCase();
+  const cacheKey = fixUzTypos(q).toLowerCase().replace(/\s+/g,' ');
   const cached = CACHE.get(cacheKey);
-  if (cached && Date.now() - cached.at < 1800e3) {
+  if (cached && Date.now() - cached.at < 3600e3) {
     if (onProgress) onProgress({ label: 'Internetdan qidiryapman (keshdan)', source: 'Kesh' });
     return cached.results.slice(0, n);
   }
   const variants = webVariants(q);
-  if (onProgress) onProgress({ label: `Internetdan qidiryapman: "${q.slice(0, 60)}"`, source: 'DuckDuckGo / Bing / Yandex / Kun.uz / Gov.uz' });
+  if (onProgress) onProgress({ label: `Internetdan qidiryapman: "${fixUzTypos(q).slice(0, 60)}"`, source: 'DuckDuckGo / Bing / Yandex / Kun.uz / Gov.uz' });
 
   // Relevance oldindan: har urinishdan keyin yetarliligini tekshiramiz
   const normAll = x => String(x||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch').replace(/[’‘`ʻʼ']/g,'').replace(/[^a-z0-9 ]/g,' ');
@@ -188,15 +243,19 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const simple = fixUzTypos(q).replace(/\b20\d\d\b/g,'').replace(/\s+/g,' ').trim();
   const attempts = [];
   const pushAtt = (name, fn, query) => { if (query && !attempts.some(a => a.name===name && a.query===query)) attempts.push({ name, fn, query }); };
+  const isOfficial = /hokim|rahbar|tuman|viloyat|vazir|prezident/i.test(simple);
+  if (isOfficial) pushAtt('Kun.uz/Gazeta/Daryo', directSiteSearch, simple);
+  if (siteKun) pushAtt('Bing', bingRssSearch, siteKun);
+  if (siteGov) pushAtt('Bing', bingRssSearch, siteGov);
+  pushAtt('Bing', bingRssSearch, simple);
   if (siteKun) pushAtt('DuckDuckGo', ddgSearch, siteKun);
-  if (siteGov) pushAtt('DuckDuckGo', ddgSearch, siteGov);
+  if (siteGov) pushAtt('DuckDuckGo', ddgHtmlSearch, siteGov);
   pushAtt('Bing', bingSearch, variants[0]);
-  pushAtt('DuckDuckGo', ddgSearch, variants[0]);
+  pushAtt('DuckDuckGo', ddgHtmlSearch, variants[0]);
   pushAtt('Yandex', yandexSearch, variants[0]);
   pushAtt('Brave', braveSearch, variants[0]);
-  if (siteGaz) pushAtt('DuckDuckGo', ddgSearch, siteGaz);
-  if (variants[1]) pushAtt('Bing', bingSearch, variants[1]);
-  pushAtt('DuckDuckGo', ddgSearch, simple);
+  if (siteGaz) pushAtt('Bing', bingRssSearch, siteGaz);
+  if (variants[1]) pushAtt('Bing', bingRssSearch, variants[1]);
   pushAtt('Wikipedia', wikiSearch, variants[0]);
 
   const collected = [];
@@ -204,10 +263,10 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
     const remaining = deadline - Date.now();
     if (remaining < 1200) break;
     const relBefore = collected.filter(isRelevant);
-    const uniqDom = new Set(relBefore.map(x=>x.domain)).size; if (uniqDom >= 4 && relBefore.filter(trusted).length >= 2) break;
-    const ms = Math.min(3500, remaining - 600);
+    const uniqDom = new Set(relBefore.map(x=>x.domain)).size; if (uniqDom >= 2 && relBefore.filter(trusted).length >= 2) break;
+    const ms = Math.min(3000, remaining - 400);
     let r = [];
-    try { r = await att.fn(att.query, fetchImpl, { ms, debug }); } catch (e) { r = []; }
+    try { r = await att.fn(att.query, fetchImpl, { ms, debug, deadline }); } catch (e) { r = []; }
     if (onProgress) onProgress({ label: `${att.name} tayyor: ${r.length} ta natija`, source: att.name });
     if (debug) debug.push({ source: att.name, query: att.query.slice(0,80), results: r.length });
     collected.push(...r.map((x,i)=>({ ...x, _rank: i })));
@@ -238,7 +297,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
       try {
         const page = await fetchPage(r.url, fetchImpl, { ms: Math.min(2500, rem - 300), debug });
         const text = page.text || ''; const low = text.toLowerCase(); let idx = -1;
-        for (const w of kw.filter(w => w.length > 4)) { const i = low.indexOf(w.slice(0, Math.max(5, w.length - 2))); if (i >= 0) { idx = i; break; } }
+        for (const w of ['hokimi lavozimida','hokim etib tayinlandi','tayinlandi',...kw.filter(w => w.length > 4)]) { const i = low.indexOf(w.length>12?w:w.slice(0, Math.max(5, w.length - 2))); if (i >= 0) { idx = i; break; } }
         const start = Math.max(0, (idx < 0 ? 0 : idx) - 40);
         const snip = text.slice(start, start + 520).trim();
         if (snip.length > (r.snippet || '').length) r.snippet = snip;
@@ -269,4 +328,4 @@ async function fetchPage(url, fetchImpl, opts={}) {
   return { title: title.slice(0, 160), url: u.href, domain: domainOf(u.href), text };
 }
 
-module.exports = { webSearch, fetchPage, webVariants, fixUzTypos, ddgSearch, bingSearch, braveSearch, yandexSearch, wikiSearch, stripTags };
+module.exports = { webSearch, fetchPage, webVariants, fixUzTypos, ddgSearch, ddgHtmlSearch, bingSearch, bingRssSearch, directSiteSearch, braveSearch, yandexSearch, wikiSearch, stripTags };

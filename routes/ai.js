@@ -10,6 +10,7 @@ const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
+const { fixUzTypos } = require('../services/webSearch');
 const { uploadToR2, isR2Configured } = require('../config/r2');
 
 const chatLimiter = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Juda ko'p so'rov. Biroz kuting." } });
@@ -52,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'grounding3-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search4-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -580,10 +581,10 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           // ketma-ket qidiradi, natijani vosita natijasi qilib modelga beradi.
           const fbId = 'fb' + Date.now();
           const fbT0 = Date.now();
-          send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'DuckDuckGo / Bing / Yandex / Kun.uz / Gov.uz', args: { query: lastUserText.slice(0, 120) } });
-          messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: lastUserText, count: 6 } }] });
+          send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'DuckDuckGo / Bing / Yandex / Kun.uz / Gov.uz', args: { query: fixUzTypos(lastUserText).slice(0, 120) } });
+          messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: fixUzTypos(lastUserText), count: 6 } }] });
           try {
-            const out = await execute(req.userId, 'web_search', { query: lastUserText, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: Math.max(3000, Math.min(6000, (turnDeadline || Date.now()+11000) - Date.now() - 5000)), onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
+            const out = await execute(req.userId, 'web_search', { query: fixUzTypos(lastUserText), count: 6 }, { provider, key, turn: turnState, searchBudgetMs: Math.max(3000, Math.min(8000, (turnDeadline || Date.now()+11000) - Date.now() - 5000)), onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
             if (out.sources?.length) send({ type: 'sources', sources: out.sources });
             send({ type: 'tool_end', tool: 'web_search', ok: true, summary: out.summary, durationMs: Date.now() - fbT0 });
             executed.push({ tool: 'web_search', label: 'Internetdan qidiryapman', summary: out.summary, ok: true });
