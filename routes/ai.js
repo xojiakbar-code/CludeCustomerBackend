@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search21-person-rich-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search22-crm-routing-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -293,7 +293,7 @@ const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'ad
 function lastUserRaw(messages) { return String([...messages].reverse().find(m => m.role === 'user')?.content || ''); }
 function hasPastedFile(messages) { return /\[Qo'yilgan fayl:/.test(lastUserRaw(messages)); }
 function routingText(messages) {
-  return lastUserRaw(messages)
+  return (unwrapContinue(lastUserRaw(messages)) || lastUserRaw(messages))
     .replace(/\[Qo'yilgan fayl:[^\]]*\][\s\S]*?(?=\n\[Qo'yilgan fayl:|$)/g, ' ')
     .replace(/```[\s\S]*?(```|$)/g, ' ');
 }
@@ -317,6 +317,36 @@ function isFactualText(t) {
     || /(^|\s)(who|whom|when|where|which|how many|how much|why|what is|what are|capital of|population of|weather|governor|president|minister|founder|founded|news|price of|exchange rate)(\s|$|[?.,!])/.test(t)
     || /(^|\s)nima\s*\??$/.test(t.trim()) || /haqida (ma'lumot|malumot)/.test(t)
     || (/\?$/.test(t.trim()) && /(^|\s)(nima|kim|qachon|qayer|qaysi|necha|qancha|nega|qanday|кто|когда|где|сколько|почему|who|when|where|which|how|why|what)/.test(t));
+}
+
+// CRM ichki savol: tizim ma'lumoti internetdan qidirilmaydi, CRM vositasi bilan o'qiladi
+function isCrmText(t) {
+  const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  return /o'quvchi|o'qituvchi|xodim|guruh|fanlar|qarzdor|davomat|to'lov|tolov|hisobot|bildirishnoma|dashboard|markazimiz|tizimda|bazada|crm|ученик|учител|сотрудник|групп|должник|посещаем|оплат|отч[её]т|students?|teachers?|staff|groups?|subjects?|debtors?|attendance|payments?|reports?/.test(x);
+}
+function crmEntityOf(t) {
+  const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  if (/o'qituvchi|учител|teachers?/.test(x)) return { tool:'search_teachers', label:"O'qituvchilar", one:"o'qituvchi" };
+  if (/xodim|сотрудник|staff/.test(x)) return { tool:'search_staff', label:'Xodimlar', one:'xodim' };
+  if (/guruh|групп|groups?/.test(x)) return { tool:'search_groups', label:'Guruhlar', one:'guruh' };
+  if (/fanlar|fan\b|предмет|subjects?/.test(x)) return { tool:'search_subjects', label:'Fanlar', one:'fan' };
+  if (/o'quvchi|ученик|students?/.test(x)) return { tool:'search_students', label:"O'quvchilar", one:"o'quvchi" };
+  return null;
+}
+function isCrmListText(t) {
+  const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  return !!crmEntityOf(x) && /nechta|necha|qancha|jadval|ro'yxat|royxat|ko'rsat|korsat|chiqar|ism|telefon|список|сколько|таблиц|покажи|how many|list|table|show/.test(x)
+    && !/qo'sh|qosh|yangi|o'chir|ochir|tahrir|o'zgartir|belgila|davomat|to'lov|tolov|grafik|diagramma|rasm/.test(x);
+}
+function crmTableAnswer(entity, rows, total) {
+  const esc = v => String(v ?? '').replace(/\|/g, '/').trim() || '—';
+  const list = Array.isArray(rows) ? rows : [];
+  let head, lines;
+  if (entity.tool === 'search_groups') { head = '| № | Guruh | Fan | O\'qituvchi | O\'quvchilar |'; lines = list.map((r,i)=>`| ${i+1} | ${esc(r.nom)} | ${esc(r.fan)} | ${esc(r.oqituvchi)} | ${esc(r.oquvchilar)} |`); }
+  else if (entity.tool === 'search_subjects') { head = '| № | Fan | Narxi |'; lines = list.map((r,i)=>`| ${i+1} | ${esc(r.nom)} | ${esc(r.narx)} |`); }
+  else { head = '| № | Ism | Telefon | Holati |'; lines = list.map((r,i)=>`| ${i+1} | ${esc(r.ism)} | ${esc(r.telefon)} | ${esc(r.holat)} |`); }
+  const sep = '|' + head.split('|').slice(1,-1).map(()=>'---').join('|') + '|';
+  const n = Number(total) || list.length; return `Hozir tizimda **${n} ta ${entity.one}** bor.` + (list.length ? `\n\n${head}\n${sep}\n${lines.join('\n')}` + (n>list.length ? `\n\nBirinchi ${list.length} tasi ko'rsatildi.` : '') : '');
 }
 function isTrivialAnswer(text) {
   const s = String(text || '').trim().replace(/[’‘`ʻʼ]/g, "'");
@@ -354,7 +384,8 @@ function selectTools(messages) {
   const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
   const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars|должник|отч[её]т|доход|расход|прибыл|посещаем|оплат|список|ученик|учител|сотрудник|групп|предмет|уведомлен|debtors?|reports?|income|expenses?|profit|attendance|payments?|students?|teachers?|staff|groups?|subjects?|notifications?/.test(t);
   let names;
-  if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
+  if (isCrmListText(t)) { const e = crmEntityOf(t); names = ['dashboard_summary', e.tool]; }
+  else   if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
     // Oddiy grafikda plan yo'q. Tayyor agregat bor mavzuda faqat chart_data+make_chart:
     // bitta data raund, model ro'yxatni hisoblamaydi (Groq limiti tejash).
     const aggregateChart = /to'lov usullari|tolov usullari|usul.*ulush|payment method|oylik (daromad|zarar|foyda|moliya)|daromad.*zarar|zarar.*daromad|guruhlar to'lishi|guruh.*to'lish|guruh.*o'quvchi soni|davomat foiz|davomat.*%|davomat dinamika/.test(t);
@@ -886,7 +917,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const lastUserText = continueOriginal || rawLastUserText;
     const factualLang = factualLangOf(lastUserText, req.body?.lang);
     let tools = selectTools(messages);
-    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")))
+    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !isCrmText(lastUserText))
       tools = TOOLS.filter(x => ['web_search', 'fetch_page'].includes(x.name)).map(compactTool);
     const maxTokens = maxTokensFor(provider, messages);
     let lastUserIdx = -1; messages.forEach((m, i) => { if (m.role === 'user') lastUserIdx = i; });
@@ -906,7 +937,8 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
       && !/qarz|hisobot|daromad|davomat|to'lov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm|kod|code|qo'sh|o'chir|tahrir/.test(lt0)
       && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
     let groundingTried = false, groundedSources = [], serverSearched = false, factualSources = [], factualEarlyImages = null, factualExtrasSent = false;
-    const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
+    const crmQ = isCrmText(lastUserText);
+    const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !crmQ;
     // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
     const turnStart = Date.now();
     const turnDeadline = factualQ ? turnStart + 15000 : null; // qattiq budjet 15s
@@ -934,6 +966,27 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
       const alreadyWorked = iter > 0 || executed.length > 0 || messages.some(m => m.role === 'tool');
       if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? 'Internetdan qidiryapman...' : 'Reja tuzayapman...') });
       let r = null;
+
+      // SERVER-FIRST CRM: ichki ro'yxat/son savoli internetga ham, modelga ham
+      // ketmaydi — tizim bazasidan o'qilib jadval qilib beriladi (timeout yo'q).
+      if (iter === 0 && !executed.length && isCrmListText(lastUserText)) {
+        const entity = crmEntityOf(lastUserText);
+        const t0 = Date.now();
+        send({ type: 'tool_start', tool: entity.tool, icon: 'database', label: entity.label + ' bazasidan o\'qiyapman', source: entity.label, args: {} });
+        try {
+          const out = await execute(req.userId, entity.tool, { query: '' }, { provider, key, turn: turnState });
+          send({ type: 'tool_end', tool: entity.tool, ok: true, summary: out.summary, durationMs: Date.now()-t0 });
+          executed.push({ tool: entity.tool, label: entity.label + ' bazasidan o\'qiyapman', summary: out.summary, ok: true });
+          const text = crmTableAnswer(entity, out.data, parseInt(out.summary,10));
+          for (let i=0;i<text.length;i+=60){ send({type:'text',delta:text.slice(i,i+60)}); await sleep(8); }
+          messages.push({ role:'assistant', content:text });
+          send({ type:'done', messages, executed });
+          return res.end();
+        } catch(e) {
+          send({ type: 'tool_end', tool: entity.tool, ok: false, summary: e.message, durationMs: Date.now()-t0 });
+          executed.push({ tool: entity.tool, label: entity.label, summary: e.message, ok: false });
+        }
+      }
       // SERVER-FIRST: faktik savolda AI model chaqirilmaydi — tizim o'zi
       // saytlarga kirib qidiradi, sahifalarni o'qiydi, manbadan javob yig'adi.
       // Faqat ekstraktiv javob kuchsiz bo'lsa modelga o'tiladi.
@@ -1285,4 +1338,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
