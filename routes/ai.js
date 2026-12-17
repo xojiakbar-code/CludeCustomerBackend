@@ -7,7 +7,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
-const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE } = require('../services/aiTools');
+const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { fixUzTypos } = require('../services/webSearch');
@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search7-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search8-images-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -581,6 +581,39 @@ function extractiveAnswerDetailed(messages, question) {
   const mainKey = keys.sort((a,b)=>b.length-a.length)[0] || ''; const strong = best.score >= 7 && hasName && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase());
   const use = strong ? [best] : picked; return { text: use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
 }
+
+// Faktik javob rasmlari (Google AI kabi): shaxs/joy -> top-4 tiniq rasm,
+// HOTLINK (link bilan), Cloudflare R2 ga SAQLANMAYDI.
+function factualImageQuery(question, answerText) {
+  const q = fixUzTypos(String(question||'')).replace(/\b(kim|nima|qachon|qayerda|qancha|viloyati|viloyat)\b/gi,' ').replace(/\s+/g,' ').trim();
+  const a = String(answerText||'');
+  // Javobdagi ism: "— Abdurahmonov Elyorbek Inomidinovich" yoki "Furqatbek ... Bo'taxonov tayinlandi"
+  const m = a.match(/—\s*([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})/) || a.match(/([A-Z][a-z']+(?:\s+[A-Z][a-z']+){1,2})\s+(?:tayinlandi|lavozim)/);
+  let name = m ? m[1] : '';
+  if (name) { const t = name.split(/\s+/).filter(w=>!/vich$|vna$/i.test(w)); if (t.length>=2 && /(ov|ev|ova|eva)$/i.test(t[0])) name = t[1]+' '+t[0]; else name = t.join(' '); }
+  const place = (q.match(/([A-Z][a-z']+|\b[a-z']{4,}\b)\s+(?:shahar|tuman)/i)||[])[1] || '';
+  if (name) return (name + ' ' + place).trim();
+  return q;
+}
+function filterFactualImages(imgs, query) {
+  const norm = t => String(t||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/['’`]/g,'');
+  const toks = norm(query).split(/\s+/).filter(w=>w.length>3 && !['shahar','tuman','hokimi','viloyat'].includes(w));
+  return (imgs||[]).filter(im => /^https?:\/\//.test(im.url||''))
+    .map(im => { const hay = norm(im.title+' '+im.url+' '+(im.page||'')); const hit = toks.filter(t=>hay.includes(t.slice(0,Math.max(4,t.length-2)))).length;
+      return { ...im, factual:true, _hit:hit, _vid:/vthumb|ytimg|video/i.test(im.url+' '+im.title)?1:0 }; })
+    .filter(im => { if(!toks.length) return true; const place=toks[toks.length-1]; const hay=norm(im.title+' '+im.url+' '+(im.page||'')); return hay.includes(place.slice(0,Math.max(4,place.length-2))) || im._hit>=2; }) // joy yoki ism+familiya: boshqa Abdurahmonov chiqmaydi
+    .sort((a,b)=> (b._hit-a._hit) || (a._vid-b._vid))
+    .slice(0,4).map(({_hit,_vid,...rest})=>rest);
+}
+async function factualImages(question, answerText, deadline) {
+  try {
+    const query = factualImageQuery(question, answerText);
+    if (!query || (deadline && deadline-Date.now()<2500)) return [];
+    const imgs = await Promise.race([searchImages(query, 6), new Promise(r=>setTimeout(()=>r([]), Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500))))]);
+    return filterFactualImages(imgs, query);
+  } catch(e) { return []; }
+}
+
 function extractiveAnswer(messages, question) { const d = extractiveAnswerDetailed(messages, question); return d ? d.text : null; }
 
 async function runTurn(req, res, messages, existingSend, executed = []) {
@@ -656,6 +689,9 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           }));
           const det = extractiveAnswerDetailed(messages, q0);
           if (det && det.strong) {
+            send({ type: 'thinking', label: 'Rasmlarini topyapman...' });
+            const fimgs = await factualImages(q0, det.text, turnDeadline);
+            if (fimgs.length) send({ type: 'images', images: fimgs, factual: true }); // hotlink, R2 yo'q
             send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
             const text = cleanAnswer(det.text);
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(12); }
@@ -664,6 +700,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
             return res.end();
           }
           if (turnDeadline - Date.now() < 4500) {
+            if (det && det.text) { const fimgs2 = await factualImages(q0, det.text, turnDeadline + 3000); if (fimgs2.length) send({ type: 'images', images: fimgs2, factual: true }); }
             const text = det && det.text ? cleanAnswer(det.text) : "Aniq javob topilmadi. Topilgan manbalar pastda — ulardan tekshirib ko'ring.";
             for (let i=0;i<text.length;i+=40){ send({type:'text',delta:text.slice(i,i+40)}); await sleep(8); }
             messages.push({ role:'assistant', content:text });
@@ -929,4 +966,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages };
