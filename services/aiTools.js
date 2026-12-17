@@ -692,7 +692,7 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   const n = Math.max(1, Math.min(6, Number(count) || 6));
   const q = String(query || '').trim();
   if (!q) return [];
-  const cacheKey = q.toLowerCase() + '|' + n;
+  const cacheKey = 'img|' + q.toLowerCase().replace(/[^a-z0-9' ]/gi,' ').replace(/\s+/g,' ').trim() + '|' + n; // to'liq so'rov (ism+joy)
   const cached = IMG_CACHE.get(cacheKey);
   if (cached && Date.now() - cached.at < 3600e3) {
     if (onProgress) onProgress({ label: 'Rasm qidiryapman (keshdan)', source: 'Kesh' });

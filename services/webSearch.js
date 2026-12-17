@@ -215,7 +215,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const budgetMs = Math.max(2500, Math.min(7000, Number(opts.budgetMs) || 7000));
   const deadline = Date.now() + budgetMs;
   const debug = opts.debug || null;
-  const cacheKey = fixUzTypos(q).toLowerCase().replace(/\s+/g,' ');
+  const _normQ = fixUzTypos(q).toLowerCase().replace(/[^a-z0-9' ]/g,' ').replace(/\s+/g,' ').trim(); const _place = (_normQ.match(/([a-z']{4,})\s+(?:tumani|tuman|shahar|shahri)/)||[])[1]||''; const cacheKey = 'web|'+_place+'|'+_normQ; // to'liq so'rov+joy: boshqa joy keshi aralashmaydi
   const cached = CACHE.get(cacheKey);
   if (cached && Date.now() - cached.at < 3600e3) {
     if (onProgress) onProgress({ label: 'Internetdan qidiryapman (keshdan)', source: 'Kesh' });

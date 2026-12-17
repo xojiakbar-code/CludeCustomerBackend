@@ -11,5 +11,13 @@ test('filter factual images relevant hotlink',()=>{
   {url:'https://zamin.uz/a.webp',title:'Xonobod hokimi Elyorbek Abdurahmonov'},
   {url:'https://x.com/cat.jpg',title:'cat'},
   {url:'https://gov.uz/b.jpg',title:'Xonobod shahar hokimligi'}],'Abdurahmonov Elyorbek Xonobod');
- assert.equal(out.length,2); assert.equal(out[0].factual,true); assert.ok(!out.some(i=>i.stored));
+ assert.equal(out.length,1); // ism yo'q bino rasmi tashlanadi assert.equal(out[0].factual,true); assert.ok(!out.some(i=>i.stored));
+});
+
+test('no cross contamination + school image dropped',()=>{
+ const msgs=[{role:'user',content:'xonaobod hokimi'},{role:'tool',name:'fetch_page',content:{domain:'gov.uz',text:'Abdurahmonov Elyorbek Inomidinovich Xonobod shahar hokimi Vazifalari'}},{role:'assistant',content:'x'},{role:'user',content:'buloqboshi hokimi kim'},{role:'tool',name:'web_search',content:{results:[{n:1,domain:'gazeta.uz',title:'tayinlandi',snippet:"Buloqboshi tumani hokimi lavozimiga Furqatbek Tojimuhammadovich Bo'taxonov tayinlandi."}]}}];
+ const d=_test.extractiveAnswerDetailed(msgs,'Andijon viloyati buloqboshi tumani hokimi kim');
+ assert.match(d.text,/Furqatbek/); assert.ok(!/Xonobod/.test(d.text));
+ const imgs=_test.filterFactualImages([{url:'https://a.uz/s.jpg',title:'Buloqboshi ixtisoslashtirilgan maktabi jamoasi'},{url:'https://b.uz/p.jpg',title:"Furqatbek Bo'taxonov Buloqboshi hokimi",width:600,height:800}],"Furqatbek Bo'taxonov buloqboshi");
+ assert.equal(imgs.length,1); assert.match(imgs[0].title,/Furqatbek/);
 });

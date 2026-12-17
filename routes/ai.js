@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search8-images-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search9-nocross-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -526,7 +526,11 @@ function extractiveAnswerDetailed(messages, question) {
   const chunks = []; // {text, cite}
   let maxN = 0;
   const domainCite = {};
-  for (const m of messages) {
+  // FAQAT joriy turn: oldingi savol manbalari aralashmasin
+  // (Buloqboshi savoliga Xonobod javobi chiqib ketardi)
+  let lastUserIdx = -1; messages.forEach((m,i)=>{ if(m.role==='user') lastUserIdx=i; });
+  const placeKey = (norm(question).match(/([a-z']{4,})\s+(?:tumani|tuman|shahar|shahri)/)||[])[1] || '';
+  for (const m of messages.slice(lastUserIdx+1)) {
     if (m.role !== 'tool') continue;
     const c = m.content || {};
     if (m.name === 'web_search' && Array.isArray(c.results)) {
@@ -547,7 +551,7 @@ function extractiveAnswerDetailed(messages, question) {
   // Gov.uz rahbariyat: "Abdurahmonov Elyorbek Inomidinovich Xonobod shahar hokimi Vazifalari..."
   for (const ch of chunks) {
     const gm = String(ch.text).match(/([A-Z][a-z']+\s+[A-Z][a-z']+\s+[A-Z][a-z']+)\s+([A-Z][a-z']+\s+(?:shahar|tuman)\s+hokimi)\b/);
-    if (gm && !/o'rinbosar|yordamchi|maslahatchi/i.test(String(ch.text).slice(gm.index, gm.index + 160))) {
+    if (gm && (!placeKey || norm(gm[2]).includes(placeKey.slice(0,Math.max(5,placeKey.length-2)))) && !/o'rinbosar|yordamchi|maslahatchi/i.test(String(ch.text).slice(gm.index, gm.index + 160))) {
       return { text: gm[2] + ' — ' + gm[1] + ' [' + ch.cite + '].', score: 12, strong: true };
     }
   }
@@ -598,12 +602,20 @@ function factualImageQuery(question, answerText) {
 function filterFactualImages(imgs, query) {
   const norm = t => String(t||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/['’`]/g,'');
   const toks = norm(query).split(/\s+/).filter(w=>w.length>3 && !['shahar','tuman','hokimi','viloyat'].includes(w));
+  const place = toks[toks.length-1] || '';
+  const nameToks = toks.slice(0,-1); // ism+familiya (joy oxirgi)
+  const stem = t => t.slice(0,Math.max(4,t.length-2));
   return (imgs||[]).filter(im => /^https?:\/\//.test(im.url||''))
-    .map(im => { const hay = norm(im.title+' '+im.url+' '+(im.page||'')); const hit = toks.filter(t=>hay.includes(t.slice(0,Math.max(4,t.length-2)))).length;
-      return { ...im, factual:true, _hit:hit, _vid:/vthumb|ytimg|video/i.test(im.url+' '+im.title)?1:0 }; })
-    .filter(im => { if(!toks.length) return true; const place=toks[toks.length-1]; const hay=norm(im.title+' '+im.url+' '+(im.page||'')); return hay.includes(place.slice(0,Math.max(4,place.length-2))) || im._hit>=2; }) // joy yoki ism+familiya: boshqa Abdurahmonov chiqmaydi
-    .sort((a,b)=> (b._hit-a._hit) || (a._vid-b._vid))
-    .slice(0,4).map(({_hit,_vid,...rest})=>rest);
+    .map(im => { const hay = norm(im.title+' '+im.url+' '+(im.page||''));
+      const nameHit = nameToks.filter(t=>hay.includes(stem(t))).length;
+      const placeHit = place && hay.includes(stem(place)) ? 1 : 0;
+      const portrait = (im.width&&im.height) ? (im.height>=im.width*0.8?2:0) : 1;
+      return { ...im, factual:true, _hit:nameHit*3+placeHit, _name:nameHit, _portrait:portrait, _vid:/vthumb|ytimg|video/i.test(im.url+' '+im.title)?1:0, _hay:hay }; })
+    // Ism sarlavha/sahifada bo'lishi SHART (faqat joy nomi yetmaydi —
+    // maktab/jamoa rasmi chiqib ketardi); guruh/maktab rasmlari tashlanadi
+    .filter(im => (!nameToks.length || (im._name>=Math.min(2,nameToks.length) || (im._name>=1 && im._hit>=4)) || (/hokim/.test(im._hay) && /tayinland|yangi hokim/.test(im._hay) && im._hit>=1)) && !/maktab|ixtisoslashtirilgan|oquvchi|jamoa|sinf|bogcha|school|classroom/.test(im._hay))
+    .sort((a,b)=> (b._name-a._name) || (b._portrait-a._portrait) || (b._hit-a._hit) || (a._vid-b._vid))
+    .slice(0,4).map(({_hit,_vid,_name,_portrait,_hay,...rest})=>rest);
 }
 async function factualImages(question, answerText, deadline) {
   try {
