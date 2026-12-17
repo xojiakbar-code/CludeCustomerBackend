@@ -1,28 +1,36 @@
 // AI provayder adapterlari: Gemini / OpenAI / Anthropic.
 // Ichki xabar formati: {role:'user'|'assistant'|'tool', content, toolCalls?:[{id,name,args}], toolCallId, name}
-const DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', groq: 'openai/gpt-oss-120b', openai: 'gpt-4o-mini', anthropic: 'claude-sonnet-4-5' };
+const DEFAULT_MODELS = { gemini: 'gemini-4-hydrogen', groq: 'openai/gpt-oss-120b', openai: 'gpt-6-luna', anthropic: 'claude-haiku-5-5', minimax: 'MiniMax-M3.1-Flash' };
 // Tanlanadigan modellar (2026-12 tekshirilgan; Groq'da Llama endi faqat enterprise)
 const CURATED_MODELS = {
   groq: [
-    { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (tavsiya)' },
-    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (tez)' },
-    { id: 'qwen/qwen3.8-27b', label: 'Qwen3.8 27B' },
-    { id: 'openai/gpt-oss-safeguard-20b', label: 'GPT-OSS Safeguard 20B' }
+    { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (bepul, tavsiya)' },
+    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (bepul, tez)' },
+    { id: 'qwen/qwen3.8-27b', label: 'Qwen3.8 27B (bepul)' },
+    { id: 'openai/gpt-oss-safeguard-20b', label: 'GPT-OSS Safeguard 20B (bepul)' }
   ],
   gemini: [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (tavsiya)' },
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (kuchli)' },
-    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (bepul, tavsiya)' },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (pullik, kuchli)' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon (pullik)' },
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (bepul)' },
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (bepul, tez)' }
   ],
   openai: [
-    { id: 'gpt-4o-mini', label: 'GPT-4o mini (tavsiya)' },
-    { id: 'gpt-4o', label: 'GPT-4o' },
-    { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini' }
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna (pullik, arzon, tavsiya)' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (pullik)' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (pullik, kuchli)' },
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra (pullik, eng kuchli)' }
   ],
   anthropic: [
-    { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (tavsiya)' },
-    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (tez)' },
-    { id: 'claude-opus-4-5', label: 'Claude Opus 4.5 (kuchli)' }
+    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (pullik, arzon, tavsiya)' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (pullik)' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (pullik, kuchli)' },
+    { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (pullik, eng kuchli)' }
+  ],
+  minimax: [
+    { id: 'MiniMax-M3.1-Flash', label: 'MiniMax M3.1 Flash (pullik, arzon, tavsiya)' },
+    { id: 'MiniMax-M3', label: 'MiniMax M3 (pullik, kuchli)' }
   ]
 };
 // Eski saqlangan ishlamaydigan modelni yangisiga almashtirish
@@ -31,6 +39,9 @@ function normalizeModel(provider, model) {
   if (provider === 'gemini') m = m.replace(/^models\//, '');
   if (!m) return DEFAULT_MODELS[provider] || m;
   if (provider === 'groq' && /llama/i.test(m)) return DEFAULT_MODELS.groq;
+  if (provider === 'gemini' && /^gemini-(2\.|1\.)/.test(m)) return DEFAULT_MODELS.gemini;
+  if (provider === 'openai' && /^gpt-(4|3)/.test(m)) return DEFAULT_MODELS.openai;
+  if (provider === 'anthropic' && /claude-(haiku|sonnet|opus)-4/.test(m)) return 'claude-' + m.match(/claude-(haiku|sonnet|opus)-4/)[1] + '-5-5';
   return m;
 }
 // Joylashtirilgan kalitni tozalash: bo'shliq/qator/qo'shtirnoqlar olib tashlanadi
@@ -41,8 +52,8 @@ function cleanKey(key) {
 function keyProviderMismatch(provider, key) {
   const k = cleanKey(key);
   const looks = /^gsk_/.test(k) ? 'groq' : /^sk-ant-/.test(k) ? 'anthropic' : /^(AIza|AQ\.)/.test(k) ? 'gemini' : /^sk-/.test(k) ? 'openai' : null;
-  if (looks && looks !== provider) {
-    const names = { groq: 'Groq', gemini: 'Google Gemini', openai: 'OpenAI', anthropic: 'Claude' };
+  if (looks && looks !== provider && !(provider === 'minimax' && looks === 'openai')) {
+    const names = { groq: 'Groq', gemini: 'Google Gemini', openai: 'OpenAI', anthropic: 'Claude', minimax: 'MiniMax' };
     return `Bu kalit ${names[looks]} kalitiga o'xshaydi, ${names[provider]} kaliti emas. Provayderni to'g'ri tanlang yoki ${names[provider]} kalitini kiriting.`;
   }
   return null;
@@ -64,7 +75,7 @@ function friendlyError(provider, status, bodyText) {
   } catch (e) { detail = raw.slice(0, 200); }
   detail = detail.replace(/(AIza|AQ\.|gsk_|sk-ant-|sk-)[A-Za-z0-9._-]{6,}/g, '$1...').replace(/\s+/g, ' ').trim().slice(0, 240);
   const t = raw + ' ' + detail;
-  const providerNames = { gemini: 'Google', groq: 'Groq', openai: 'OpenAI', anthropic: 'Claude' };
+  const providerNames = { gemini: 'Google', groq: 'Groq', openai: 'OpenAI', anthropic: 'Claude', minimax: 'MiniMax' };
   const tail = detail ? ` ${providerNames[provider] || 'AI xizmati'} javobi: "${detail}"` : '';
   if (provider === 'gemini' && /FREE_TIER_VERIFICATION_REQUIRED/i.test(t))
     return "Gemini loyihangiz bepul tarif uchun tasdiqlanmagan (403). Kalitning o'zi yetarli emas: aistudio.google.com da loyihani ochib QR orqali tasdiqlang yoki AI Studio'da yangi loyiha yaratib o'sha yerdan yangi kalit oling." + tail;
@@ -151,7 +162,7 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl, maxT
 }
 
 async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl, provider, maxTokens }) {
-  const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
+  const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : provider === 'minimax' ? 'https://api.minimax.io/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
   const msgs = [{ role: 'system', content: system }];
   for (const m of messages) {
     if (m.role === 'tool') msgs.push({ role: 'tool', tool_call_id: m.toolCallId, content: JSON.stringify(m.content) });
@@ -160,6 +171,7 @@ async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl
     else msgs.push({ role: m.role, content: m.content || '' });
   }
   const body = { model, messages: msgs, temperature: 0.3, max_tokens: maxTokens || 1200 };
+  if (provider === 'minimax') body.reasoning_effort = 'low';
   if (tools?.length) { body.tools = tools.map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.schema } })); body.tool_choice = 'auto'; }
   // parallel tool calls yoqilgan: reja + bir nechta amal bitta raundda keladi (token tejaladi)
   const { status, json, text, headers } = await postJson(url, { Authorization: 'Bearer ' + key }, body, fetchImpl);
@@ -190,7 +202,7 @@ async function callAnthropic({ model, key, system, messages, tools, fetchImpl, m
   };
 }
 
-const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, provider: 'openai' }), groq: o => callOpenAICompat({ ...o, provider: 'groq' }), anthropic: callAnthropic };
+const CALLERS = { gemini: callGemini, openai: o => callOpenAICompat({ ...o, provider: 'openai' }), groq: o => callOpenAICompat({ ...o, provider: 'groq' }), anthropic: callAnthropic, minimax: o => callOpenAICompat({ ...o, provider: 'minimax' }) };
 
 // Rasm generatsiya: Gemini/OpenAI kaliti bo'lsa o'sha, aks holda (Groq/Claude,
 // kalit yo'q yoki xato) bepul Pollinations — kalitsiz, cheksiz.
@@ -325,8 +337,8 @@ async function getJson(url, headers, fetchImpl) {
 async function listModels({ provider, key: rawKey, fetchImpl }) {
   const key = cleanKey(rawKey);
   let ids = [];
-  if (provider === 'groq' || provider === 'openai') {
-    const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : 'https://api.openai.com/v1/models';
+  if (provider === 'groq' || provider === 'openai' || provider === 'minimax') {
+    const url = provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : provider === 'minimax' ? 'https://api.minimax.io/v1/models' : 'https://api.openai.com/v1/models';
     const { status, json, text } = await getJson(url, { Authorization: 'Bearer ' + key }, fetchImpl);
     if (status !== 200 || !json) throw providerError(provider, status, text, null);
     ids = (json.data || []).map(m => m.id).filter(Boolean);

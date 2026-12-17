@@ -30,7 +30,7 @@ async function saveAi(userId, ai) {
 function aiOf(s) { return (s && s.ai && typeof s.ai === 'object') ? s.ai : null; }
 
 // ── Sozlamalar (har provayder kaliti alohida saqlanadi) ──
-const PROVIDERS = ['gemini', 'groq', 'openai', 'anthropic'];
+const PROVIDERS = ['gemini', 'groq', 'openai', 'anthropic', 'minimax'];
 // Eski format {provider,model,keyEnc} -> {provider,model,keyEnc,keys:{prov:{keyEnc,model}}}
 function providersOf(ai) {
   const out = {};
@@ -403,7 +403,8 @@ function fallbackModel(provider, model) {
     if (model === 'openai/gpt-oss-20b') return 'qwen/qwen3.8-27b';
     return 'openai/gpt-oss-20b';
   }
-  if (provider === 'gemini' && model !== 'gemini-2.0-flash') return 'gemini-2.0-flash';
+  if (provider === 'gemini' && model !== 'gemini-3.5-flash-lite') return 'gemini-3.5-flash-lite';
+  if (provider === 'minimax' && model !== 'MiniMax-M3.1-Flash') return 'MiniMax-M3.1-Flash';
   return null;
 }
 const sleep = ms => new Promise(rs => setTimeout(rs, ms));
