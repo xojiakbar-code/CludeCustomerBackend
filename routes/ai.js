@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search4-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search5-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -430,9 +430,11 @@ function fallbackModel(provider, model) {
     return 'openai/gpt-oss-20b';
   }
   if (provider === 'gemini') {
-    if (model === 'gemini-3.8-flash') return 'gemini-3.5-flash-lite';
-    if (model !== 'gemini-3.5-flash-lite') return 'gemini-3.8-flash';
-    return null;
+    // Yakuniy javob zanjiri: lite -> 3.8 -> Hydrogen -> lite (triedModels halqani to'xtatadi)
+    if (model === 'gemini-3.5-flash-lite') return 'gemini-3.8-flash';
+    if (model === 'gemini-3.8-flash') return 'gemini-4-hydrogen';
+    if (model === 'gemini-4-hydrogen') return 'gemini-3.5-flash-lite';
+    return 'gemini-3.8-flash';
   }
   if (provider === 'minimax' && model !== 'MiniMax-M3.1-Flash') return 'MiniMax-M3.1-Flash';
   return null;
@@ -458,8 +460,17 @@ async function callWithRetry({ provider, model, key, messages, tools, send, slee
         continue;
       }
       const busy = e.unavailable || e.status === 503;
-      if (noRetry || e.timeout) throw e;
-      if (e.status !== 429 && !busy) throw e;
+      if (e.status !== 429 && !busy && !e.timeout) throw e;
+      if (noRetry || e.timeout) {
+        // Kutmaymiz, lekin boshqa modelga o'tamiz (lite 503 -> 3.8 -> Hydrogen)
+        const fb0 = fallbackModel(provider, cur);
+        if (fb0 && !triedModels.has(fb0) && (!deadlineAt || deadlineAt - Date.now() > 2500)) {
+          triedModels.add(fb0);
+          if (send) send({ type: 'model_fallback', from: cur, to: fb0, message: `Model band, ${fb0} modeliga o'tdim...` });
+          cur = fb0; continue;
+        }
+        throw e;
+      }
       const wait = busy ? Math.min(8, Math.max(2, e.retryAfterSec || (retries + 1) * 2)) : (e.retryAfterSec || 20);
       if (retries < 3 && wait <= 45 && totalWait + wait <= 90 && (!deadlineAt || Date.now() + wait*1000 + 3000 < deadlineAt)) {
         if (send) send({ type: 'wait', seconds: wait, message: busy ? `Model band — ${wait} soniya kutib qayta urinyapman...` : `Limit: ${wait} soniya kutib qayta urinyapman...` });
@@ -502,6 +513,61 @@ function streamer(res) {
   const stop = () => clearInterval(hb);
   res.on('close', stop); res.on('finish', stop);
   return send;
+}
+
+
+// Model hammasida 503/429 bo'lsa: topilgan manba matnidan ekstraktiv javob
+// (xato kartasi o'rniga). Sentensiyalar savol kalit so'zlari bo'yicha tanlanadi.
+function extractiveAnswer(messages, question) {
+  const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^a-z0-9' ]/g,' ');
+  const stop = new Set(['kim','nima','qachon','qayerda','qancha','viloyati','tumani','tuman','haqida','uchun','bilan','andijon']);
+  const keys = norm(question).split(/\s+/).filter(w => w.length > 3 && !stop.has(w));
+  const chunks = []; // {text, cite}
+  let maxN = 0;
+  const domainCite = {};
+  for (const m of messages) {
+    if (m.role !== 'tool') continue;
+    const c = m.content || {};
+    if (m.name === 'web_search' && Array.isArray(c.results)) {
+      for (const r of c.results) {
+        const n = r.n || (maxN + 1); maxN = Math.max(maxN, n);
+        if (r.domain) domainCite[r.domain] = n;
+        if (r.snippet) chunks.push({ text: r.snippet, cite: n });
+        if (r.title) chunks.push({ text: r.title, cite: n });
+      }
+    }
+    if (m.name === 'fetch_page' && c.text) {
+      const cite = domainCite[c.domain] || (maxN + 1);
+      if (!domainCite[c.domain]) { maxN = cite; domainCite[c.domain] = cite; }
+      chunks.push({ text: c.text, cite });
+    }
+  }
+  if (!chunks.length) return null;
+  const sentences = [];
+  for (const ch of chunks) {
+    for (const raw of String(ch.text).split(/(?<=[.!?])\s+|\n+/)) {
+      const t = raw.replace(/\s+/g, ' ').trim();
+      if (t.length < 25 || t.length > 420) continue;
+      const nt = norm(t);
+      let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
+      if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
+      if (/[A-Z][a-z']+\s+[A-Z][a-z']+/.test(t)) score += 2; // ism-familiya
+      if (score >= 3) sentences.push({ t, cite: ch.cite, score });
+    }
+  }
+  sentences.sort((a, b) => b.score - a.score);
+  const picked = [], seen = new Set();
+  for (const s of sentences) {
+    const k = norm(s.t).slice(0, 80);
+    if (seen.has(k)) continue; seen.add(k); picked.push(s);
+    if (picked.length >= 3) break;
+  }
+  if (!picked.length) {
+    const sn = chunks.find(c => c.text && c.text.length > 30);
+    if (!sn) return null;
+    return String(sn.text).replace(/\s+/g,' ').trim().slice(0, 400) + ' [' + sn.cite + ']';
+  }
+  return picked.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' ');
 }
 
 async function runTurn(req, res, messages, existingSend, executed = []) {
@@ -596,7 +662,21 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           }
         }
       }
-      if (!r) ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens: factualQ ? Math.min(maxTokens || 900, 900) : maxTokens, timeoutMs: turnDeadline ? Math.max(3000, turnDeadline - Date.now()) : undefined, deadlineAt: turnDeadline || undefined, noRetry: !!turnDeadline }));
+      if (!r) {
+        try {
+          ({ r } = await callWithRetry({ provider, model, key, lang: req.body?.lang, messages: trimMessages(messages, provider), tools, send, maxTokens: factualQ ? Math.min(maxTokens || 900, 900) : maxTokens, timeoutMs: turnDeadline ? Math.max(3000, turnDeadline - Date.now()) : undefined, deadlineAt: turnDeadline || undefined, noRetry: !!turnDeadline }));
+        } catch (e) {
+          // Manba topilgan, lekin barcha modellar 503/429: ekstraktiv javob beramiz
+          const ext = (e.status === 503 || e.status === 429 || e.unavailable || e.timeout) ? extractiveAnswer(messages, lastUserText) : null;
+          if (!ext) throw e;
+          send({ type: 'thinking', label: 'Manbalardan javob yig\'yapman...' });
+          const text = cleanAnswer(ext);
+          for (let i = 0; i < text.length; i += 40) { send({ type: 'text', delta: text.slice(i, i + 40) }); await sleep(12); }
+          messages.push({ role: 'assistant', content: text });
+          send({ type: 'done', messages, executed });
+          return res.end();
+        }
+      }
       if (!r.toolCalls.length) {
         // Kod/javob limitda kesilgan (yoki kod bloki yopilmagan) — avtomatik davom ettirish
         const partText = String(r.text || '');
@@ -783,4 +863,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer };
