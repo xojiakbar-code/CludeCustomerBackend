@@ -342,7 +342,7 @@ function compactSearchData(query, results, cap = 1800) {
   const groqCap = cap <= 700;
   let items = results.slice(0, groqCap ? 3 : 6).map(r => ({
     n: r.n, title: String(r.title || '').slice(0, groqCap ? 60 : 90), domain: r.domain,
-    snippet: String(r.snippet || '').slice(0, groqCap ? 110 : 220)
+    snippet: String(r.snippet || '').slice(0, groqCap ? 110 : (/\.uz$/.test(r.domain||'') ? 340 : 220))
   }));
   const note = groqCap
     ? "Shu natijalardan javob yoz, [1] [2] iqtibos qo'y. Qayta qidirma."

@@ -59,7 +59,7 @@ async function bingSearch(q, fetchImpl) {
 }
 async function wikiSearch(q, fetchImpl) {
   const out = [];
-  for (const lang of ['en']) {
+  for (const lang of ['uz','en']) {
     const txt = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=3&format=json`, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, 3000);
     let j = null; try { j = txt && JSON.parse(txt); } catch (e) {}
     for (const r of (j?.query?.search || [])) {
@@ -81,10 +81,25 @@ async function yandexSearch(q, fetchImpl) {
   return out;
 }
 
-// So'rov variantlari: asl + inglizcha kalit so'zlar (kompaniya/mahsulot nomlari inglizcha topiladi)
+// So'rov variantlari: typo tuzatish + o'zbekcha rasmiy variantlar + inglizcha
+function fixUzTypos(s){
+  return String(s||'')
+    .replace(/\btuani\b/gi,'tumani').replace(/\btuan\b/gi,'tuman')
+    .replace(/\bviloyat\b/gi,'viloyati').replace(/\bhokmi\b/gi,'hokimi')
+    .replace(/\bhokim kim\b/gi,'hokimi kim').replace(/\brahbari kim\b/gi,'rahbari kim')
+    .replace(/[’‘`ʻʼ]/g,"'");
+}
 function webVariants(q) {
-  const s = String(q || '').trim();
+  const raw = String(q || '').trim();
+  const s = fixUzTypos(raw);
   const variants = [s];
+  const isUzOfficial = /hokim|rahbar|tuman|viloyat|shahar|vazir|prezident|deputat|mahalla/i.test(s);
+  if (isUzOfficial) {
+    const base = s.replace(/\s+kim\s*\??$/i,'').trim();
+    variants.push(base + ' hokimligi rahbariyat');
+    variants.push(base + ' site:gov.uz');
+    variants.push(base + ' site:kun.uz OR site:gazeta.uz');
+  }
   const en = s
     .replace(/qaysi kompaniyaga tegishli|qaysi kompaniya|kimga tegishli|kim yaratgan|kim asos solgan/gi, 'company owner founded by')
     .replace(/qancha bepul beradi|qancha bepul|bepul tarif|bepul limiti/gi, 'free tier limits')
@@ -93,8 +108,8 @@ function webVariants(q) {
     .replace(/aholi soni|aholisi/gi, 'population')
     .replace(/statistika/gi, 'statistics');
   if (en.toLowerCase() !== s.toLowerCase()) variants.push(en);
-  else if (/[a-z]/i.test(s) && !/\b(company|price|free|statistics|population)\b/i.test(s)) variants.push(s + ' official');
-  return [...new Set(variants)].slice(0, 2);
+  else if (!isUzOfficial && /[a-z]/i.test(s) && !/\b(company|price|free|statistics|population)\b/i.test(s)) variants.push(s + ' official');
+  return [...new Set(variants)].slice(0, isUzOfficial ? 4 : 2);
 }
 
 const CACHE = new Map();
@@ -117,17 +132,19 @@ async function webSearch(query, count, fetchImpl, onProgress) {
   }).catch(() => []));
   variants.forEach((v, vi) => {
     addJob('DuckDuckGo', ddgSearch(v, fetchImpl));
-    if (vi === 0) { addJob('Bing', bingSearch(v, fetchImpl)); addJob('Wikipedia', wikiSearch(variants[1] || v, fetchImpl)); addJob('Yandex', yandexSearch(v, fetchImpl)); }
+    addJob('Bing', bingSearch(v, fetchImpl));
+    if (vi === 0) { addJob('Wikipedia', wikiSearch(v, fetchImpl)); addJob('Yandex', yandexSearch(v, fetchImpl)); }
+    if (vi === 1) addJob('Yandex', yandexSearch(v, fetchImpl));
   });
   const collected = [];
   await Promise.race([
     Promise.all(jobs.map(j => j.then(r => collected.push(...r)))),
-    new Promise(rs => setTimeout(rs, 6000))
+    new Promise(rs => setTimeout(rs, 7000))
   ]);
   // Dedupe (URL bo'yicha) + manba xilma-xilligi: bir domendan maks 2 ta
   const seenUrl = new Set(), perDomain = {}, uniq = [];
-  const kw = [...new Set((q + ' ' + variants.join(' ')).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !['qaysi','kompaniya','kompaniyaga','tegishli','qancha','beradi','official'].includes(w)))];
-  const rel = r => { const hay = (r.title + ' ' + r.url + ' ' + r.snippet).toLowerCase(); let sc = -r._rank * 2; for (const w of kw) { if (hay.includes(w)) sc += 6; } if (/pricing|free|docs|official/.test(hay)) sc += 4; if (kw.some(w => r.domain.startsWith(w + '.') || r.domain.includes('.' + w + '.'))) sc += 10; if (/wikipedia/.test(r.domain)) sc -= 2; if (!r.snippet) sc -= 5; return sc; };
+  const kw = [...new Set((fixUzTypos(q) + ' ' + variants.join(' ')).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !['qaysi','kompaniya','kompaniyaga','tegishli','qancha','beradi','official'].includes(w)))];
+  const normUz = x => x.toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch'); const rel = r => { const hay = normUz(r.title + ' ' + r.url + ' ' + r.snippet); const titleHay = normUz(r.title); let sc = -r._rank * 2; let scTitle = 0; for (const w of kw) if (w.length>4 && titleHay.includes(w.slice(0,Math.max(5,w.length-2)))) scTitle += 8; for (const w of kw) { if (hay.includes(w)) sc += 6; } if (/pricing|free|docs|official/.test(hay)) sc += 4; if (/(^|\.)gov\.uz$/.test(r.domain)) sc += 10; if (/^(kun|gazeta|daryo|uza|president)\.uz$/.test(r.domain)) sc += 16; if (/\.uz$/.test(r.domain)) sc += 5; if (/hokim|rahbariyat/.test(hay)) sc += 6; if (kw.some(w => r.domain.startsWith(w + '.') || r.domain.includes('.' + w + '.'))) sc += 10; if (/wikipedia/.test(r.domain)) sc -= 2; if (!r.snippet && !/\.uz$/.test(r.domain)) sc -= 5; return sc + scTitle; };
   collected.sort((a, b) => rel(b) - rel(a));
   for (const r of collected) {
     const key = r.url.split('#')[0].replace(/\/$/, '').toLowerCase();
@@ -137,6 +154,20 @@ async function webSearch(query, count, fetchImpl, onProgress) {
     const { _rank, ...rest } = r;
     uniq.push(rest);
   }
+  // Rasmiy/yangilik manbasi snippet'siz kelsa (Yandex/gov.uz), sahifani ochib tegishli joyni olamiz
+  const enrichTargets = uniq.slice(0, 8).filter(r => /\.uz$/.test(r.domain) && (!r.snippet || r.snippet.length < 60)).sort((a,b)=> (/^(kun|gazeta|daryo)\.uz$/.test(b.domain)?1:0)-(/^(kun|gazeta|daryo)\.uz$/.test(a.domain)?1:0)).slice(0, 3);
+  await Promise.all(enrichTargets.map(async r => {
+    try {
+      const page = await fetchPage(r.url, fetchImpl);
+      const text = page.text || '';
+      const low = text.toLowerCase();
+      let idx = -1;
+      for (const w of kw.filter(w => w.length > 4)) { const i = low.indexOf(w.slice(0, Math.max(5, w.length - 2))); if (i >= 0) { idx = i; break; } }
+      const start = Math.max(0, (idx < 0 ? 0 : idx) - 40);
+      const snip = text.slice(start, start + 520).trim();
+      if (snip.length > (r.snippet || '').length) r.snippet = snip;
+    } catch (e) {}
+  }));
   const results = uniq.slice(0, Math.max(n, 8)).map((r, i) => ({ n: i + 1, ...r }));
   if (results.length) { CACHE.set(cacheKey, { at: Date.now(), results }); if (CACHE.size > 100) CACHE.delete(CACHE.keys().next().value); }
   return results.slice(0, n);
@@ -161,4 +192,4 @@ async function fetchPage(url, fetchImpl) {
   return { title: title.slice(0, 160), url: u.href, domain: domainOf(u.href), text };
 }
 
-module.exports = { webSearch, fetchPage, webVariants, ddgSearch, bingSearch, wikiSearch, stripTags };
+module.exports = { webSearch, fetchPage, webVariants, fixUzTypos, ddgSearch, bingSearch, wikiSearch, stripTags };

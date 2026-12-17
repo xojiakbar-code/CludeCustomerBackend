@@ -16,8 +16,21 @@ test('hokim kim — web_search oladi, vositasiz qolmaydi', () => {
   assert.ok(names('Bu qachon ochilgan?').includes('web_search'));
 });
 
+test('RU/EN faktik savol ham "?"siz web_search oladi', () => {
+  assert.ok(names('Кто хоким Булакбашинского района').includes('web_search'));
+  assert.ok(names('Кто президент Узбекистана').includes('web_search'));
+  assert.ok(names('Сколько население Андижана').includes('web_search'));
+  assert.ok(names('Who is the governor of Andijan').includes('web_search'));
+  assert.ok(names('When was Tashkent founded').includes('web_search'));
+  assert.ok(names('What is the population of Andijan').includes('web_search'));
+  assert.ok(names("O'zbekiston poytaxti").includes('web_search'));
+  assert.ok(names("Ertaga yomg'ir yog'adimi").includes('web_search'));
+});
+
 test('CRM savoli webga ketmaydi, salom vositasiz', () => {
   assert.ok(!names("Qarzdor o'quvchilar kimlar").includes('web_search'));
+  assert.ok(!names('Кто должники').includes('web_search'));
+  assert.ok(!names('How many students came today').includes('web_search'));
   assert.deepEqual(names('Salom'), []);
   assert.deepEqual(names('Sen kimsan'), []);
 });

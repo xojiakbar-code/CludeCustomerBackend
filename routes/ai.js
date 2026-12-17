@@ -306,9 +306,12 @@ function maxTokensFor(provider, messages) {
 // Faktik/joriy savol: shaxs, lavozim, joy, sana, narx... "kim" alohida ham savol
 // ("Buloqboshi tumani hokimi kim" — oldin ro'yxatda yo'q edi, vositasiz qolib "Tayyor." chiqardi)
 function isFactualText(t) {
-  return /(^|\s)(kim|kimning|kimga|kimdan|qachon|qayerda|qayerdan|qaysi|nechta|necha|qancha|nega|qanday|qanaqa)(\s|$|[?.,!])/.test(t)
-    || /hokim|rahbar|direktor|prezident|vazir|deputat|meri\b|gubernator|boshliq|yetakchi|asoschi|yaratgan|tegishli|egasi|kompaniya|narx|limit|bepul|statistika|yangilik|hozirgi|aholi|dunyo|versiya|chiqdi|modeli|mahsulot|cloudflare|google|meta|openai|anthropic|gemini|chatgpt|claude|muse|llama|qwen|groq|minimax|nima o'zi|nima bu|qanday ishlaydi|farqi|tarixi|qachon ochilgan|qachon tug'ilgan|yoshi nechada/.test(t)
-    || (/\?$/.test(t.trim()) && /(^|\s)(nima|kim|qachon|qayer|qaysi|necha|qancha|nega|qanday)/.test(t));
+  return /(^|\s)(kim|kimning|kimga|kimdan|qachon|qayer|qayerda|qayerdan|qaysi|nechta|necha|qancha|nega|qanday|qanaqa)(\s|$|[?.,!])/.test(t)
+    || /hokim|rahbar|direktor|prezident|vazir|deputat|meri\b|gubernator|boshliq|yetakchi|asoschi|yaratgan|tegishli|egasi|kompaniya|narx|limit|bepul|statistika|yangilik|hozirgi|aholi|dunyo|versiya|chiqdi|modeli|mahsulot|poytaxt|ob-havo|ob havo|yomg'ir|qor yog|kursi qancha|cloudflare|google|meta|openai|anthropic|gemini|chatgpt|claude|muse|llama|qwen|groq|minimax|nima o'zi|nima bu|qanday ishlaydi|farqi|tarixi|qachon ochilgan|qachon tug'ilgan|yoshi nechada/.test(t)
+    // RU/EN UI rejimida ham savol "?"siz kelsa vositasiz qolmasin
+    || /(^|\s)(кто|кого|кому|когда|где|куда|откуда|какой|какая|какое|какие|сколько|почему|как|что такое|столица|население|погода|хоким|президент|министр|губернатор|директор|основатель|создатель|новости|цена|курс доллара)(\s|$|[?.,!])/.test(t)
+    || /(^|\s)(who|whom|when|where|which|how many|how much|why|what is|what are|capital of|population of|weather|governor|president|minister|founder|founded|news|price of|exchange rate)(\s|$|[?.,!])/.test(t)
+    || (/\?$/.test(t.trim()) && /(^|\s)(nima|kim|qachon|qayer|qaysi|necha|qancha|nega|qanday|кто|когда|где|сколько|почему|who|when|where|which|how|why|what)/.test(t));
 }
 function isTrivialAnswer(text) {
   const s = String(text || '').trim().replace(/[’‘`ʻʼ]/g, "'");
@@ -329,7 +332,7 @@ function selectTools(messages) {
   const genericWrite = /(^|\s)(ber|bersin|berib|och|ochib|ochsin|qo'y|qoy|tuz|tuzib|bajar|bajarib|qil|qilib|boshl|amalga oshir|tayyorla|keldi deb|kelmadi deb|present|absent)(\s|$|[,.;:!?])/.test(tNoReadBer)
     || /dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t);
   const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
-  const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars/.test(t);
+  const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars|должник|отч[её]т|доход|расход|прибыл|посещаем|оплат|список|ученик|учител|сотрудник|групп|предмет|уведомлен|debtors?|reports?|income|expenses?|profit|attendance|payments?|students?|teachers?|staff|groups?|subjects?|notifications?/.test(t);
   let names;
   if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
     // Oddiy grafikda plan yo'q. Tayyor agregat bor mavzuda faqat chart_data+make_chart:
@@ -343,7 +346,7 @@ function selectTools(messages) {
   }
   // "rasm generatsiya qil"dagi "qil" yozish emas: aniq yozish fe'li/CRM amali bo'lmasa rasm shoxi
   else if (image && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t) && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['search_image', 'generate_image'];
-  else if (isFactualText(t) && !/qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t) && !wantsCode(messages)) {
+  else if (isFactualText(t) && !/qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm|должник|отч[её]т|доход|посещаем|оплат|ученик|учител|сотрудник|групп|предмет|debtors?|reports?|income|attendance|payments?|students?|teachers?|staff|groups?|subjects?/.test(t) && !wantsCode(messages)) {
     // Faktik/joriy savol — internetdan qidirib, manba bilan javob (Google AI kabi), plansiz.
     // Yozish shoxidan OLDIN: "kim yaratgan"dagi "yarat" yozish deb adashmasin.
     names = ['web_search', 'fetch_page'];
