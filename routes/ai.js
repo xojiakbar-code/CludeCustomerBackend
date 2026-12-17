@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search18-continue-factual-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search19-pavel-images-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -591,11 +591,12 @@ function extractiveAnswerDetailed(messages, question, lang) {
   }
   const sentences = [];
   for (const ch of chunks) {
-    for (const raw of String(ch.text).replace(/\b(Inc|Corp|Ltd|Mr|Mrs|Dr|St|U\.S|U\.K)\.\s+/g, '$1\u0001').split(/(?<=[.!?])\s+|\n+/)) {
+    let sentIdx=0; for (const raw of String(ch.text).replace(/\b(Inc|Corp|Ltd|Mr|Mrs|Dr|St|U\.S|U\.K)\.\s+/g, '$1\u0001').split(/(?<=[.!?])\s+|\n+/)) {
       const t = raw.replace(/\u0001/g, '. ').replace(/\s+/g, ' ').trim().replace(/^(Early life|Career|Personal life|Biography|History|Overview)\s+/i, '');
       if (t.length < 25 || t.length > 320 || /['’]$/.test(t)) continue;
       if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
       if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond|\bvs\.?\b|oktagondagi jang/i.test(t)) continue; // disambiguation axlati
+      if (!isUzOfficialQuery(question) && /hibsga olingan|hibsga olindi|ayblanib|arrested|charged with|bu kitob|kitob .*bag'ishlangan|intervyular asosida/i.test(t)) continue; // shaxs intro emas: hibs/kitob gapi javob boshi bo'lmaydi
       const nt = norm(t);
       const wordHit = k => nt.includes(k) || nt.split(/\s+/).some(w => w.length > k.length && w.startsWith(k)); // zuck -> zuckerberg
       let score = keys.reduce((a, k) => a + (wordHit(k) ? 2 : 0), 0);
@@ -633,6 +634,7 @@ function extractiveAnswerDetailed(messages, question, lang) {
         if (qn.includes(w)) continue;
         score -= 5;
       }
+      if (sentIdx===0 && /wikipedia/.test(ch.domain||'')) score += 12; sentIdx++;
       if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title, domain: ch.domain||'', wrongLang: sl.wrong });
     }
   }
@@ -686,7 +688,7 @@ function extractiveAnswerDetailed(messages, question, lang) {
     const roles = [];
     for (const m of all.matchAll(/(co-?found(?:ed|er of)|found(?:ed|er of)|chairman(?: and chief executive officer)? of|chief executive officer of|CEO of|asoschisi|rahbari)\s+(?:the\s+(?:[a-z]+\s+){0,4})?([A-Z][A-Za-z0-9&'-]*(?:\s+(?:and\s+(?:its\s+parent\s+company\s+)?)?[A-Z][A-Za-z0-9&'-]*){0,4})/g)) {
       let comp = m[2].replace(/\s+(?:in|and|the|a|an)$/i,'').trim(); comp = comp.replace(/\s+and\s+its\s+parent\s+company\s+/i, ', ').replace(/\s+(Spouse|Children|Education|Alma|Occupation|Title|Known)$/,'').trim();
-      if (comp.length>2 && !roles.some(r=>r.toLowerCase()===comp.toLowerCase())) roles.push(comp);
+      comp=comp.replace(/\s+[A-Z][a-z']+(?:ga|qa)$/,'').trim(); if (/^(Telegram|VKontakte|Facebook|Instagram|WhatsApp|SpaceX|Tesla|Meta Platforms)$/i.test(comp) || (comp.length>2 && !/Durov|Musk|Zuckerberg/.test(comp))) { if(!roles.some(r=>r.toLowerCase()===comp.toLowerCase())) roles.push(comp); }
       if (roles.length>=5) break;
     }
     const rolesLine = roles.length ? LBL.roles + ': ' + roles.join(', ') + ' [' + citeOf(/co-?found|chairman|chief executive|asoschi/i) + '].' : '';
@@ -756,7 +758,7 @@ function filterFactualImages(imgs, query) {
   const place = toks[toks.length-1] || '';
   const nameToks = toks.slice(0,-1); // ism+familiya (joy oxirgi)
   const stem = t => t.slice(0,Math.max(4,t.length-2));
-  const sorted = (imgs||[]).filter(im => /^https?:\/\//.test(im.url||''))
+  const sorted = (imgs||[]).filter(im => /^https?:\/\//.test(im.url||'') && (/\.(jpe?g|png|webp|gif)(\?|$)/i.test(im.url) || /wikimedia\.org|upload\.wikimedia/.test(im.url)))
     .map(im => { const hay = norm(im.title+' '+im.url+' '+(im.page||''));
       const nameHit = nameToks.filter(t=>hay.includes(stem(t))).length;
       const placeHit = place && hay.includes(stem(place)) ? 1 : 0;
@@ -783,7 +785,7 @@ function officialOgImages(messages, question, answerText) {
     const hits=toks.filter(t=>hay.includes(t.slice(0,Math.max(4,t.length-2)))).length;
     if (toks.length && hits < Math.min(2,toks.length)) continue;
     for (const url of (c.images?.length?c.images:[c.image]).filter(Boolean)) {
-      if (!/^https?:\/\//.test(url) || /logo|icon|avatar|placeholder/i.test(url) || out.some(x=>x.url===url)) continue;
+      if (!/^https?:\/\//.test(url) || !(/\.(jpe?g|png|webp|gif)(\?|$)/i.test(url) || /wikimedia\.org/.test(url)) || /logo|icon|avatar|placeholder/i.test(url) || out.some(x=>x.url===url)) continue;
       const titleHits=toks.filter(t=>norm(c.title||'').includes(t.slice(0,Math.max(4,t.length-2)))).length; out.push({ url, thumb:url, title:(c.title||query).slice(0,90), source:c.domain, page:c.url||'', factual:true, official:true, _score:titleHits*3+hits+(c.domain==='gov.uz'?0:2) });
       break; // bitta maqoladan maks 1 rasm (og:image birinchi)
     }
