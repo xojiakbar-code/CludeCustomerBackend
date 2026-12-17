@@ -303,6 +303,17 @@ function maxTokensFor(provider, messages) {
   // Groq bepul TPM (8000) hisobga olinadi: 4000 chiqish + ixcham prompt sig'adi
   return provider === 'gemini' ? 6000 : 4000;
 }
+// Faktik/joriy savol: shaxs, lavozim, joy, sana, narx... "kim" alohida ham savol
+// ("Buloqboshi tumani hokimi kim" — oldin ro'yxatda yo'q edi, vositasiz qolib "Tayyor." chiqardi)
+function isFactualText(t) {
+  return /(^|\s)(kim|kimning|kimga|kimdan|qachon|qayerda|qayerdan|qaysi|nechta|necha|qancha|nega|qanday|qanaqa)(\s|$|[?.,!])/.test(t)
+    || /hokim|rahbar|direktor|prezident|vazir|deputat|meri\b|gubernator|boshliq|yetakchi|asoschi|yaratgan|tegishli|egasi|kompaniya|narx|limit|bepul|statistika|yangilik|hozirgi|aholi|dunyo|versiya|chiqdi|modeli|mahsulot|cloudflare|google|meta|openai|anthropic|gemini|chatgpt|claude|muse|llama|qwen|groq|minimax|nima o'zi|nima bu|qanday ishlaydi|farqi|tarixi|qachon ochilgan|qachon tug'ilgan|yoshi nechada/.test(t)
+    || (/\?$/.test(t.trim()) && /(^|\s)(nima|kim|qachon|qayer|qaysi|necha|qancha|nega|qanday)/.test(t));
+}
+function isTrivialAnswer(text) {
+  const s = String(text || '').trim().replace(/[’‘`ʻʼ]/g, "'");
+  return !s || /^(tayyor|done|ok|okay|ha|bajarildi|bo'ldi)[\s.!]*$/i.test(s);
+}
 function selectTools(messages) {
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
   const t = routingText(messages).toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
@@ -332,6 +343,13 @@ function selectTools(messages) {
   }
   // "rasm generatsiya qil"dagi "qil" yozish emas: aniq yozish fe'li/CRM amali bo'lmasa rasm shoxi
   else if (image && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t) && !/qarz|hisobot|davomat|to'lov|o'quvchi|o'qituvchi|xodim/.test(t)) names = ['search_image', 'generate_image'];
+  else if (isFactualText(t) && !/qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t) && !wantsCode(messages)) {
+    // Faktik/joriy savol — internetdan qidirib, manba bilan javob (Google AI kabi), plansiz.
+    // Yozish shoxidan OLDIN: "kim yaratgan"dagi "yarat" yozish deb adashmasin.
+    names = ['web_search', 'fetch_page'];
+    if (chart) names.push('make_chart');
+    if (image) names.push('search_image', 'generate_image');
+  }
   else if (write) {
     // Aniq aytilgan amallar bo'lsa faqat o'sha vositalar (token tejash)
     const specific = [];
@@ -357,12 +375,8 @@ function selectTools(messages) {
     if (/profil/.test(t)) names.push('get_profile');
     if (image) names.push('search_image', 'generate_image');
     if (chart) names.push('make_chart');
-  } else if (!/qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|o'quvchi|o'qituvchi|xodim|guruh|fan|markaz|crm/.test(t) && !wantsCode(messages) && /qaysi|kimga|kim yarat|kim asos|tegishli|egasi|kompaniya|narx|limit|bepul|statistika|yangilik|hozirgi|qachon|qayerda|qancha|necha|nechta|aholi|dunyo|versiya|chiqdi|modeli|mahsulot|cloudflare|google|meta|openai|anthropic|gemini|chatgpt|claude|muse|llama|qwen|groq|nima o'zi|nima bu|qanday ishlaydi|farqi/.test(t)) {
-    // Faktik/joriy savol — internetdan qidirib, manba bilan javob (Google AI kabi), plansiz
-    names = ['web_search', 'fetch_page'];
-    if (chart) names.push('make_chart');
-    if (image) names.push('search_image', 'generate_image');
   } else if (read) { names = [...READ_TOOLS]; if (image) names.push('search_image', 'generate_image'); if (chart) names.push('make_chart'); }
+  else if (/\?/.test(t) && !wantsCode(messages)) names = ['web_search', 'fetch_page']; // noma'lum savol — qidiruv vositasi bilan
   else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
   const set = new Set(names);
   return TOOLS.filter(x => set.has(x.name)).map(compactTool);
@@ -503,7 +517,8 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
       multiTopic: (lastUserText.match(/\?/g) || []).length >= 2 || /;/.test(lastUserText)
     };
     let continuations = 0, continuedText = '';
-    let expanded = false, injectedIdx = -1;
+    let expanded = false, injectedIdx = -1, forcedSearch = false, trivialRetried = false;
+    const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'"));
     const dropInjected = () => { if (injectedIdx >= 0) { messages.splice(injectedIdx, 1); injectedIdx = -1; } };
 
     for (let iter = 0; iter < 8; iter++) {
@@ -538,6 +553,18 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           injectedIdx = messages.length - 1;
           continue;
         }
+        // Faktik savolga qidiruvsiz javob / bo'sh "Tayyor." — qabul qilmaymiz:
+        // web_search vositasini berib, majburiy qidiruv bilan bir marta qayta urinamiz
+        const searched = turnState.searches.length > 0 || messages.some(m => m.role === 'tool' && m.name === 'web_search');
+        const trivial = !rawText.trim() || isTrivialAnswer(rawText);
+        if (!executed.length && !continuedText && ((factualQ && !searched && !forcedSearch) || (trivial && !trivialRetried && (factualQ || /\?/.test(lastUserText))))) {
+          if (factualQ && !searched) forcedSearch = true; else trivialRetried = true;
+          const have = new Set(tools.map(x => x.name));
+          tools = TOOLS.filter(x => have.has(x.name) || ['web_search', 'fetch_page'].includes(x.name)).map(compactTool);
+          messages.push({ role: 'user', content: "[Ichki ko'rsatma: bu faktik savol. Avval web_search chaqirib internetdan qidir, keyin natijalardan manba [1] [2] bilan to'liq javob yoz. 'Tayyor.' deb qisqa javob berma, xotirangdan to'qima.]" });
+          injectedIdx = messages.length - 1;
+          continue;
+        }
         dropInjected();
         if (continuedText) {
           // Davom raundlarining oraliq xabarlarini olib tashlaymiz — tarixda bitta to'liq javob qoladi
@@ -546,7 +573,10 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
             else if (messages[i].role === 'assistant' && !messages[i].toolCalls?.length) { messages.splice(i, 1); continuations--; }
           }
         }
-        const text = cleanAnswer(rawText || 'Tayyor.') || 'Tayyor.';
+        let text = cleanAnswer(rawText || '') || '';
+        if (!text || (isTrivialAnswer(text) && !executed.length && (factualQ || /\?/.test(lastUserText)))) {
+          text = executed.length ? 'Tayyor.' : "Kechirasiz, aniq javob topa olmadim. Savolni biroz aniqroq yozib qayta so'rang.";
+        }
         const alreadySent = cleanAnswer(continuedText);
         const rest = text.startsWith(alreadySent) ? text.slice(alreadySent.length) : text;
         for (let i = 0; i < rest.length; i += 40) { send({ type: 'text', delta: rest.slice(i, i + 40) }); await sleep(12); }
@@ -682,4 +712,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer };
