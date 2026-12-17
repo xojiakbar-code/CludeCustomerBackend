@@ -76,10 +76,17 @@ router.post('/settings', authAdminCustomer, async (req, res) => {
     if (!key) return res.status(400).json({ success: false, message: 'API kalit kiriting! Bu provayder uchun saqlangan kalit yo\'q.' });
     const mismatch = keyProviderMismatch(provider, key);
     if (mismatch) return res.status(400).json({ success: false, message: mismatch });
-    await testProvider({ provider, model, key }); // xato bo'lsa saqlanmaydi
+    let test = null, warning = null;
+    try { test = await testProvider({ provider, model, key }); }
+    catch (e) {
+      // 503 = model band, kalit aybdor emas: kalitni yo'qotmaslik uchun baribir saqlaymiz
+      if (!(e.unavailable || e.status === 503)) throw e;
+      warning = "Kalit saqlandi, lekin model hozir band (503) — talab yuqori. Birozdan keyin Luna'ga yozib qayta urining.";
+    }
     keys[provider] = { keyEnc: encryptToken(key), model };
     await saveAi(req.userId, { provider, model, keyEnc: keys[provider].keyEnc, keys, updatedAt: new Date().toISOString() });
-    res.json({ success: true, message: 'AI ulandi', provider, model, keyMasked: maskToken(key), providers: maskedProviders({ keys }) });
+    const message = warning || (test?.fallback ? `AI ulandi (tanlangan model band edi, ${test.modelUsed} bilan tekshirildi)` : 'AI ulandi');
+    res.json({ success: true, message, warning, tested: !warning, modelUsed: test?.modelUsed || model, provider, model, keyMasked: maskToken(key), providers: maskedProviders({ keys }) });
   } catch (e) { res.status(400).json({ success: false, message: e.message }); }
 });
 
@@ -403,14 +410,18 @@ function fallbackModel(provider, model) {
     if (model === 'openai/gpt-oss-20b') return 'qwen/qwen3.8-27b';
     return 'openai/gpt-oss-20b';
   }
-  if (provider === 'gemini' && model !== 'gemini-3.5-flash-lite') return 'gemini-3.5-flash-lite';
+  if (provider === 'gemini') {
+    if (model === 'gemini-3.8-flash') return 'gemini-3.5-flash-lite';
+    if (model !== 'gemini-3.5-flash-lite') return 'gemini-3.8-flash';
+    return null;
+  }
   if (provider === 'minimax' && model !== 'MiniMax-M3.1-Flash') return 'MiniMax-M3.1-Flash';
   return null;
 }
 const sleep = ms => new Promise(rs => setTimeout(rs, ms));
 // 429: kutib qayta urinish (jonli xabar bilan), keyin boshqa modelga o'tish
 async function callWithRetry({ provider, model, key, messages, tools, send, sleepImpl, fetchImpl, maxTokens, lang }) {
-  let cur = model, retries = 0, totalWait = 0, fellBack = false, validationRetried = false;
+  let cur = model, retries = 0, totalWait = 0, validationRetried = false; const triedModels = new Set([model]);
   let curTools = tools, curSystem = systemFor82(lang);
   for (;;) {
     try {
@@ -425,20 +436,21 @@ async function callWithRetry({ provider, model, key, messages, tools, send, slee
         if (send) send({ type: 'thinking', label: 'Davom etyapman...' });
         continue;
       }
-      if (e.status !== 429) throw e;
-      const wait = e.retryAfterSec || 20;
+      const busy = e.unavailable || e.status === 503;
+      if (e.status !== 429 && !busy) throw e;
+      const wait = busy ? Math.min(8, Math.max(2, e.retryAfterSec || (retries + 1) * 2)) : (e.retryAfterSec || 20);
       if (retries < 3 && wait <= 45 && totalWait + wait <= 90) {
-        send({ type: 'wait', seconds: wait, message: `Limit: ${wait} soniya kutib qayta urinyapman...` });
+        if (send) send({ type: 'wait', seconds: wait, message: busy ? `Model band — ${wait} soniya kutib qayta urinyapman...` : `Limit: ${wait} soniya kutib qayta urinyapman...` });
         await (sleepImpl || sleep)(wait * 1000);
         retries++; totalWait += wait; continue;
       }
-      const fb = !fellBack && fallbackModel(provider, cur);
-      if (fb) {
-        fellBack = true;
-        send({ type: 'model_fallback', from: cur, to: fb, message: `Limit tugadi, ${fb} modeliga o'tdim...` });
-        cur = fb; continue;
+      const fb = fallbackModel(provider, cur);
+      if (fb && !triedModels.has(fb)) {
+        triedModels.add(fb);
+        if (send) send({ type: 'model_fallback', from: cur, to: fb, message: busy ? `Model band, ${fb} modeliga o'tdim...` : `Limit tugadi, ${fb} modeliga o'tdim...` });
+        cur = fb; retries = 0; continue;
       }
-      e.message = `Limit tugadi (429). ${wait} soniyadan keyin qayta urining yoki modelni almashtiring.`;
+      e.message = busy ? "Model hozir band (503) — talab yuqori. Birozdan keyin qayta urining yoki boshqa model tanlang." : `Limit tugadi (429). ${wait} soniyadan keyin qayta urining yoki modelni almashtiring.`;
       throw e;
     }
   }

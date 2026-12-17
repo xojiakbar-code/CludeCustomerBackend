@@ -91,13 +91,16 @@ function friendlyError(provider, status, bodyText) {
       : "API kalit noto'g'ri. Kalitni to'liq nusxalab qayta kiriting." + tail;
   if (status === 401 || status === 403) return `API kalit qabul qilinmadi (${status}). Kalit to'liq nusxalanganini va provayder to'g'ri tanlanganini tekshiring.` + tail;
   if (status === 429) return provider === 'groq' ? "Groq limiti tugadi (429). Biroz kutib qayta urining yoki modelni almashtiring." : "Limit tugadi (429). Biroz kutib qayta urining yoki boshqa kalit/model tanlang.";
+  if (status === 503 || /UNAVAILABLE|high demand|overloaded|currently experiencing/i.test(t))
+    return "Model hozir band (503) — talab yuqori. Kalitda muammo yo'q, birozdan keyin qayta urining yoki boshqa model tanlang.";
   if (status === 404) return "Model topilmadi (404). Sozlamalarda Model ro'yxatidan boshqa model tanlang (masalan \"Modellarni yangilash\" tugmasini bosing).";
   if (isToolValidationText(t)) return "Model buyruqni noto'g'ri shaklda yubordi. Qayta urinib ko'ring — takrorlansa modelni almashtiring.";
   return `AI xizmati xato qaytardi (${status}).` + tail;
 }
 class ProviderError extends Error {
-  constructor(message, status, retryAfterSec, opts = {}) { super(message); this.status = status; this.retryAfterSec = retryAfterSec || null; this.toolValidation = !!opts.toolValidation; }
+  constructor(message, status, retryAfterSec, opts = {}) { super(message); this.status = status; this.retryAfterSec = retryAfterSec || null; this.toolValidation = !!opts.toolValidation; this.unavailable = !!opts.unavailable; }
 }
+const isUnavailable = (status, text) => status === 503 || /UNAVAILABLE|high demand|overloaded/i.test(String(text || ''));
 // 429 da qancha kutish kerakligini aniqlash: retry-after header yoki matndagi "try again in 12.3s"
 function parseRetryAfter(text, headers) {
   const h = headers && (typeof headers.get === 'function' ? headers.get('retry-after') : headers['retry-after']);
@@ -110,7 +113,7 @@ function parseRetryAfter(text, headers) {
   return null;
 }
 function providerError(provider, status, text, headers) {
-  return new ProviderError(friendlyError(provider, status, text), status, status === 429 ? parseRetryAfter(text, headers) : null, { toolValidation: status === 400 && isToolValidationText(text) });
+  return new ProviderError(friendlyError(provider, status, text), status, (status === 429 || status === 503) ? parseRetryAfter(text, headers) : null, { toolValidation: status === 400 && isToolValidationText(text), unavailable: isUnavailable(status, text) });
 }
 async function postJson(url, headers, body, fetchImpl) {
   const ctrl = new AbortController();
@@ -316,9 +319,24 @@ async function callProvider(opts) {
   if (!fn) throw new Error('Noma\'lum provayder: ' + opts.provider);
   return fn({ ...opts, key: cleanKey(opts.key), model: normalizeModel(opts.provider, opts.model) });
 }
-async function testProvider({ provider, model, key, fetchImpl }) {
-  const r = await callProvider({ provider, model, key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [], fetchImpl });
-  return { ok: true, sample: (r.text || '').slice(0, 60) };
+const GEMINI_FALLBACKS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+async function testProvider({ provider, model, key, fetchImpl, sleepImpl }) {
+  const sleep = sleepImpl || (ms => new Promise(r => setTimeout(r, ms)));
+  const models = provider === 'gemini' ? [...new Set([normalizeModel(provider, model), ...GEMINI_FALLBACKS])] : [normalizeModel(provider, model)];
+  let lastErr = null;
+  for (let mi = 0; mi < models.length; mi++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await callProvider({ provider, model: models[mi], key, system: 'Faqat OK deb javob ber.', messages: [{ role: 'user', content: 'Salom' }], tools: [], fetchImpl });
+        return { ok: true, sample: (r.text || '').slice(0, 60), modelUsed: models[mi], fallback: mi > 0 };
+      } catch (e) {
+        lastErr = e;
+        if (!(e.unavailable || e.status === 503)) throw e;
+        if (attempt === 0) await sleep(Math.min(8000, Math.max(1500, (e.retryAfterSec || 2) * 1000)));
+      }
+    }
+  }
+  throw lastErr;
 }
 const NON_CHAT = /whisper|tts|guard|embed|image|dall-e|audio|moderation|transcri|orpheus|playai|prompt-guard|compound|aqa|veo|imagen|lyria|robotics|computer-use/i;
 async function getJson(url, headers, fetchImpl) {
@@ -360,4 +378,4 @@ async function listModels({ provider, key: rawKey, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
+module.exports = { GEMINI_FALLBACKS, isUnavailable, enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
