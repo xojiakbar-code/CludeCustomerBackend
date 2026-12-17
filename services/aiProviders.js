@@ -174,14 +174,43 @@ function geminiContents(messages, flattenTools = false) {
     return { role: m.role === 'assistant' ? 'model' : 'user', parts };
   });
 }
-async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens , timeoutMs}) {
+// Grounding with Google Search: groundingMetadata -> Manbalar formati
+// {n,title,url,domain,snippet,source}. Chunk title odatda domen (kun.uz),
+// uri esa Google redirect havolasi — favicon uchun domen title'dan olinadi.
+function parseGrounding(candidate) {
+  const gm = candidate?.groundingMetadata || candidate?.grounding_metadata || {};
+  const chunks = gm.groundingChunks || gm.grounding_chunks || [];
+  const supports = gm.groundingSupports || gm.grounding_supports || [];
+  const snippetOf = i => {
+    const seg = supports.find(x => (x.groundingChunkIndices || x.grounding_chunk_indices || []).includes(i))?.segment;
+    return String(seg?.text || '').slice(0, 220);
+  };
+  const seen = new Set(); const sources = [];
+  chunks.forEach((c, i) => {
+    const web = c?.web || {};
+    const url = web.uri || web.url || '';
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    let domain = String(web.title || '').trim().toLowerCase();
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) {
+      try { domain = new URL(url).hostname.replace(/^www\./, ''); } catch (e) { domain = 'google.com'; }
+      if (/vertexaisearch|googleusercontent/.test(domain)) domain = String(web.title || 'google.com').toLowerCase();
+    }
+    sources.push({ n: sources.length + 1, title: web.title || domain, url, domain, snippet: snippetOf(i), source: 'Google Search' });
+  });
+  return { sources, queries: gm.webSearchQueries || gm.web_search_queries || [] };
+}
+async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens, timeoutMs, googleSearch }) {
   const contents = geminiContents(messages);
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
     generationConfig: { temperature: 0.3, maxOutputTokens: maxTokens || 1200 }
   };
-  if (tools?.length) body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }];
+  // google_search functionDeclarations bilan ARALASHMAYDI (Google cheklovi):
+  // grounding yoqilsa faqat o'sha tool yuboriladi (REST formati: google_search).
+  if (googleSearch) body.tools = [{ google_search: {} }];
+  else if (tools?.length) body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }];
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   let { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl, timeoutMs);
   // Eski tarixda thoughtSignature saqlanmagan bo'lsa Google 400 beradi va
@@ -203,7 +232,8 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl, maxT
     ...(i === 0 && rawParts ? { rawParts } : {})
   }));
   const finishReason = json.candidates?.[0]?.finishReason || '';
-  return { text: textOut, toolCalls, finishReason, truncated: finishReason === 'MAX_TOKENS' };
+  const grounding = parseGrounding(json.candidates?.[0]);
+  return { text: textOut, toolCalls, finishReason, truncated: finishReason === 'MAX_TOKENS', sources: grounding.sources, searchQueries: grounding.queries };
 }
 
 async function callOpenAICompat({ model, key, system, messages, tools, fetchImpl, provider, maxTokens , timeoutMs}) {
@@ -426,4 +456,4 @@ async function listModels({ provider, key: rawKey, fetchImpl }) {
   ids.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return ids.map(id => ({ id, label: labelOf(id) }));
 }
-module.exports = { GEMINI_FALLBACKS, isUnavailable, enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
+module.exports = { parseGrounding, GEMINI_FALLBACKS, isUnavailable, enhanceImagePrompt, pollinationsUrl, ProviderError, parseRetryAfter, callProvider, testProvider, generateImage, canGenerateImage, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, IMAGE_MODELS, friendlyError, cleanSchema, isToolValidationText };
