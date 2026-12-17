@@ -94,6 +94,7 @@ function friendlyError(provider, status, bodyText) {
   if (status === 503 || /UNAVAILABLE|high demand|overloaded|currently experiencing/i.test(t))
     return "Model hozir band (503) — talab yuqori. Kalitda muammo yo'q, birozdan keyin qayta urining yoki boshqa model tanlang.";
   if (status === 404) return "Model topilmadi (404). Sozlamalarda Model ro'yxatidan boshqa model tanlang (masalan \"Modellarni yangilash\" tugmasini bosing).";
+  if (/thought_signature|thoughtSignature/i.test(t)) return "Model vosita chaqiruvini davom ettira olmadi. Yangi chat ochib qayta urinib ko'ring.";
   if (isToolValidationText(t)) return "Model buyruqni noto'g'ri shaklda yubordi. Qayta urinib ko'ring — takrorlansa modelni almashtiring.";
   return `AI xizmati xato qaytardi (${status}).` + tail;
 }
@@ -140,14 +141,41 @@ function cleanSchema(s) {
   return out;
 }
 
-async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens , timeoutMs}) {
-  const contents = messages.map(m => {
-    if (m.role === 'tool') return { role: 'user', parts: [{ functionResponse: { name: m.name, response: { result: m.content } } }] };
-    if (m.role === 'assistant' && m.toolCalls?.length) return { role: 'model', parts: [...(m.content ? [{ text: m.content }] : []), ...m.toolCalls.map(c => ({ functionCall: { name: c.name, args: c.args || {} } }))] };
+const cloneJson = v => { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return v; } };
+// Gemini 3+ functionCall partida thoughtSignature keladi va keyingi so'rovda
+// AYNAN qaytarilishi shart, aks holda 400 "missing a thought_signature".
+// Shuning uchun model partlarini xom holda saqlab, o'zgartirmasdan qaytaramiz.
+function geminiAssistantParts(m) {
+  const calls = m.toolCalls || [];
+  const rawParts = calls[0]?.rawParts;
+  if (Array.isArray(rawParts) && rawParts.filter(p => p?.functionCall).length === calls.length) return cloneJson(rawParts);
+  const parts = m.content ? [{ text: m.content }] : [];
+  for (const c of calls) {
+    if (c.rawPart?.functionCall && c.rawPart.functionCall.name === c.name) { parts.push(cloneJson(c.rawPart)); continue; }
+    const part = { functionCall: { name: c.name, args: c.args || {} } };
+    const sig = c.thoughtSignature || c.thought_signature;
+    if (sig) part.thoughtSignature = sig;
+    parts.push(part);
+  }
+  return parts;
+}
+function geminiContents(messages, flattenTools = false) {
+  return messages.map(m => {
+    if (m.role === 'tool') {
+      if (flattenTools) return { role: 'user', parts: [{ text: `[Vosita natijasi: ${m.name}] ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}` }] };
+      return { role: 'user', parts: [{ functionResponse: { name: m.name, response: { result: m.content } } }] };
+    }
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      if (flattenTools) return { role: 'model', parts: [{ text: [m.content || '', ...m.toolCalls.map(c => `[Vosita chaqiruvi: ${c.name} ${JSON.stringify(c.args || {})}]`)].filter(Boolean).join('\n') }] };
+      return { role: 'model', parts: geminiAssistantParts(m) };
+    }
     const parts = [{ text: m.content || '' }];
     for (const im of (m.images || [])) if (im && im.data) parts.push({ inlineData: { mimeType: im.mime || 'image/jpeg', data: im.data } });
     return { role: m.role === 'assistant' ? 'model' : 'user', parts };
   });
+}
+async function callGemini({ model, key, system, messages, tools, fetchImpl, maxTokens , timeoutMs}) {
+  const contents = geminiContents(messages);
   const body = {
     systemInstruction: { parts: [{ text: system }] },
     contents,
@@ -155,11 +183,25 @@ async function callGemini({ model, key, system, messages, tools, fetchImpl, maxT
   };
   if (tools?.length) body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.name, description: t.description, parameters: cleanSchema(t.schema) })) }];
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl, timeoutMs);
+  let { status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, body, fetchImpl, timeoutMs);
+  // Eski tarixda thoughtSignature saqlanmagan bo'lsa Google 400 beradi va
+  // chat umuman qotib qoladi: vosita turlarini matnga aylantirib bir marta
+  // qayta urinamiz (yangi chaqiruvlar imzosi bilan saqlanadi).
+  if (status === 400 && /thought_signature|thoughtSignature/i.test(text || '') && messages.some(m => m.toolCalls?.length)) {
+    ({ status, json, text, headers } = await postJson(url, { 'x-goog-api-key': key }, { ...body, contents: geminiContents(messages, true) }, fetchImpl, timeoutMs));
+  }
   if (status !== 200 || !json) throw providerError('gemini', status, text, headers);
   const parts = json.candidates?.[0]?.content?.parts || [];
-  const textOut = parts.filter(p => p.text).map(p => p.text).join('');
-  const toolCalls = parts.filter(p => p.functionCall).map((p, i) => ({ id: 'g' + Date.now() + '_' + i, name: p.functionCall.name, args: p.functionCall.args || {} }));
+  const textOut = parts.filter(p => p.text && !p.thought).map(p => p.text).join('');
+  const rawParts = JSON.stringify(parts).length <= 200000 ? cloneJson(parts) : null;
+  const toolCalls = parts.filter(p => p.functionCall).map((p, i) => ({
+    id: p.functionCall.id || ('g' + Date.now() + '_' + i),
+    name: p.functionCall.name,
+    args: p.functionCall.args || {},
+    ...(p.thoughtSignature ? { thoughtSignature: p.thoughtSignature } : {}),
+    rawPart: cloneJson(p),
+    ...(i === 0 && rawParts ? { rawParts } : {})
+  }));
   const finishReason = json.candidates?.[0]?.finishReason || '';
   return { text: textOut, toolCalls, finishReason, truncated: finishReason === 'MAX_TOKENS' };
 }
