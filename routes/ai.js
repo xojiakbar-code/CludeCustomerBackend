@@ -505,11 +505,11 @@ function streamer(res) {
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
   if (res.flushHeaders) res.flushHeaders();
   if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
-  const send = ev => { try { res.write(JSON.stringify(ev) + '\n'); if (res.flush) res.flush(); } catch (e) {} };
+  const send = ev => { try { res.write(JSON.stringify(ev) + ' '.repeat(1024) + '\n'); if (res.flush) res.flush(); } catch (e) {} }; // padding: LB/proksi buferini yoradi, qadam jonli yetadi
   // Ba'zi proksilar (LB) kichik bo'laklarni buferlaydi: birinchi yozuvni
   // padding bilan kattalashtiramiz, keyin har 2.5s heartbeat — qadamlar jonli yetadi.
   try { res.write(' '.repeat(2048) + '\n'); if (res.flush) res.flush(); } catch (e) {}
-  const hb = setInterval(() => send({ type: 'ping', t: Date.now() }), 2500);
+  const hb = setInterval(() => send({ type: 'ping', t: Date.now() }), 1000);
   if (hb.unref) hb.unref();
   const stop = () => clearInterval(hb);
   res.on('close', stop); res.on('finish', stop);
