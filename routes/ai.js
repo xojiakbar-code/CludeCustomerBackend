@@ -125,7 +125,7 @@ router.post('/settings/reveal', authAdminCustomer, chatLimiter, async (req, res)
     const ai = aiOf(s);
     const provider = PROVIDERS.includes(req.body?.provider) ? req.body.provider : ai?.provider;
     const saved = providersOf(ai)[provider];
-    if (!saved?.keyEnc) return res.status(404).json({ success: false, message: 'Bu provayder uchun kalit saqlanmagan' });
+    if (!saved?.keyEnc) return res.status(400).json({ success: false, message: 'Bu provayder uchun kalit saqlanmagan' });
     const key = decryptToken(saved.keyEnc);
     if (!key) return res.status(500).json({ success: false, message: 'Kalitni ochib bo\'lmadi' });
     res.json({ success: true, provider, model: saved.model, apiKey: key, keyMasked: maskToken(key) });
@@ -140,7 +140,7 @@ router.get('/chats', authAdminCustomer, async (req, res) => {
 router.get('/chats/:id', authAdminCustomer, async (req, res) => {
   try {
     const chat = await aiChats.getChat(req.userId, req.params.id);
-    if (!chat) return res.status(404).json({ success: false, message: 'Chat topilmadi' });
+    if (!chat) return res.json({ success: true, chat: null }); // eski/o'chirilgan chat: konsolda 404 chiqmasin
     res.json({ success: true, chat });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
