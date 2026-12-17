@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search20-factual-extras-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search21-person-rich-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -596,6 +596,7 @@ function extractiveAnswerDetailed(messages, question, lang) {
       if (t.length < 25 || t.length > 320 || /['’]$/.test(t)) continue;
       if (/Bosh sahifa|Yangiliklar|Maqolalar|Reportajlar|Reklama|Yuklanmoqda|Ob-havo|Vakansiyalar|Siyosat Iqtisodiyot|Madaniyat Sport|Asosiy kontentga|Hokimiyat tuzilmasi|Ma'lumot yo'q|Oxirgi yangilanish|Ishonch telefoni|Qabul kunlari/i.test(t)) continue;
       if (/may also refer to|most commonly refers to|aniqlashtirish|lit\.?\s*['‘]beyond|\bvs\.?\b|oktagondagi jang/i.test(t)) continue; // disambiguation axlati
+      if (/^\[\s*\d+\s*\]|\b(grandfather|grandmother|fought in|references?|bibliography)\b/i.test(t)) continue; // havola/oila chet gaplari javob emas
       // Sahifa "qobig'i" va meta gaplar javob emas (who is Bill Gates:
       // "Jump to content From Wikipedia..." ; Alisher Navoiy: "Bu maqola...")
       if (/jump to content|from wikipedia|free encyclopedia|this article is about|for other people|bu maqola\b.*\bhaqida|given name|see also|external links/i.test(t)) continue;
@@ -673,7 +674,7 @@ function extractiveAnswerDetailed(messages, question, lang) {
   const strong = officialQ
     ? (best.score >= 7 && hasName && (!placeKey || best.hasPlace) && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase()))
     : (best.score >= 8 && entityHits >= Math.min(2,keys.length) && best.t.length >= 40); // umumiy: Wikipedia intro / entity gap
-  const useCount = strong && !officialQ ? 2 : (strong ? 1 : 2);
+  const useCount = strong && !officialQ ? 3 : (strong ? 1 : 2);
   const use = picked.filter(x=>x.cite===best.cite).slice(0, useCount); if(!use.length) use.push(best);
   let text = use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' ');
   // Shaxs profili: tug'ilgan sana/joy + kompaniya/rol (Wikipedia intro/infobox matnidan)
@@ -682,7 +683,7 @@ function extractiveAnswerDetailed(messages, question, lang) {
     const citeOf = re => { const c = chunks.find(x=>re.test(String(x.text))); return c ? c.cite : best.cite; };
     const born = all.match(/\([^)]*\bborn\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4})(?:,?\s+in\s+([^;)]{3,60}))?\)/i)
       || all.match(/Born\s+[^A-Z]*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})\s+([A-Z][A-Za-z .'-]{3,60}?)(?=\s+(?:Education|Alma|Occupation|Title|Years|Known|Spouse|Children)\b)/)
-      || all.match(/was born on\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4}),?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i) || all.match(/(\d{4}-yil\s+\d{1,2}-[a-z']+da)\s+([^.;]{3,60}?)\s+tug'ilgan/i);
+      || all.match(/was born on\s+([A-Z][a-z]+\s+\d{1,2},\s+\d{4}),?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i) || all.match(/(\d{4}-yil\s+\d{1,2}-[a-z']+(?:da)?)[,\s]+([^.;]{3,60}?)(?:da|de)?\s+tug'ilgan/i) || all.match(/(\d{4}-yil\s+\d{1,2}-[a-z']+(?:da)?)\s+tug'ilgan/i);
     if (born && !born[2]) { const wb=all.match(/was born on\s+[A-Z][a-z]+\s+\d{1,2},\s+\d{4},?\s+in\s+([^,.;]{3,60}(?:,\s*[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)?)/i); if(wb) born[2]=wb[1]; }
     const MONTHS={january:'yanvar',february:'fevral',march:'mart',april:'aprel',may:'may',june:'iyun',july:'iyul',august:'avgust',september:'sentabr',october:'oktabr',november:'noyabr',december:'dekabr'};
     const LBL = { uz:{born:"Tug'ilgan",roles:'Kompaniyalari / roli'}, ru:{born:'Родился',roles:'Компании / роль'}, en:{born:'Born',roles:'Companies / role'} }[targetLang];
@@ -849,16 +850,22 @@ async function factualImages(question, answerText, deadline, messages, earlyImgS
     const query = factualImageQuery(question, answerText);
     if (!query) return [];
     const og = officialOgImages(messages, question, answerText);
-    if (og.length >= 3 && !earlyImgSearch) return og;
+    if (og.length >= 4 && !earlyImgSearch) return og;
     // Rasm qidiruvi sahifa o'qish bilan PARALLEL boshlangan bo'lsa kutamiz
     // (deadline yaqin bo'lsa ham — u allaqachon ishlab bo'lgan bo'ladi)
     const waitMs = earlyImgSearch ? 3000 : Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500));
-    const imgs = await Promise.race([earlyImgSearch || searchImages(query, 8), new Promise(r=>setTimeout(()=>r([]), waitMs))]);
+    const imgs = await Promise.race([earlyImgSearch || searchImages(query, 16), new Promise(r=>setTimeout(()=>r([]), waitMs))]);
     // Rasm qidiruvidan ham faqat rasmiy domenlar (gov/kun/daryo/gazeta/qalampir/uza)
     const officialQ = isUzOfficialQuery(question);
     const poolImgs = officialQ ? (imgs||[]).filter(im => OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.page||im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()) || OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})())) : (imgs||[]);
     const filtered = filterFactualImages(poolImgs, query);
-    return dedupeImages([...og, ...filtered], 1).slice(0,4);
+    let merged = dedupeImages([...og, ...filtered], 1).slice(0,4);
+    if (merged.length < 4) { // kam bo'lsa: ism mos kelgan boshqa rasmlar bilan to'ldiramiz (kamida 4 ta)
+      const toks = query.toLowerCase().split(/\s+/).filter(w=>w.length>3);
+      const extra = (poolImgs||[]).filter(im=>/^https?:\/\//.test(im.url||'') && (/\.(jpe?g|png|webp)(\?|$)/i.test(im.url)||/wikimedia\.org/.test(im.url)) && toks.some(t=>(im.title+' '+im.url).toLowerCase().includes(t.slice(0,Math.max(4,t.length-2)))) && !/maktab|school|classroom|logo|icon/i.test(im.title+' '+im.url)).map(im=>({...im,factual:true}));
+      merged = dedupeImages([...merged, ...extra], 2).slice(0,4);
+    }
+    return merged;
   } catch(e) { return officialOgImages(messages, question, answerText); }
 }
 
@@ -937,7 +944,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: isUzOfficialQuery(q0) ? 'Kun.uz / Gazeta.uz / Daryo.uz / Gov.uz / Bing' : 'Wikipedia / Bing / DuckDuckGo', args: { query: q0.slice(0,120) } });
         const fbId = 'srv' + Date.now();
         // Rasmlar qidiruv/sahifa o'qish bilan PARALLEL (deadline'da rasmsiz qolmaslik uchun)
-        const earlyImgSearch = searchImages(factualImageQuery(q0, ''), 8).catch(()=>[]); factualEarlyImages = earlyImgSearch;
+        const earlyImgSearch = searchImages(factualImageQuery(q0, ''), 16).catch(()=>[]); factualEarlyImages = earlyImgSearch;
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: q0, count: 6 } }] });
         try {
           const out = await execute(req.userId, 'web_search', { query: q0, count: 6 }, { provider, key, turn: turnState, searchBudgetMs: 7000, onProgress: pr => send({ type: 'tool_progress', tool: 'web_search', ...pr }) });
@@ -1278,4 +1285,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, dedupeImages, imageKey };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
