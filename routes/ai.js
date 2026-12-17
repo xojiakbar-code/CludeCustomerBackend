@@ -10,7 +10,7 @@ const { maskToken } = require('../config/crypto');
 const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
-const { fixUzTypos } = require('../services/webSearch');
+const { fixUzTypos, cleanGeneralQuery, isUzOfficialQuery } = require('../services/webSearch');
 const { uploadToR2, isR2Configured } = require('../config/r2');
 
 const chatLimiter = rateLimit({ windowMs: 60000, max: 30, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Juda ko'p so'rov. Biroz kuting." } });
@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search11-place-images-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search12-general-wiki-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -539,14 +539,14 @@ function extractiveAnswerDetailed(messages, question) {
       for (const r of c.results) {
         const n = r.n || (maxN + 1); maxN = Math.max(maxN, n);
         if (r.domain) domainCite[r.domain] = n;
-        if (r.snippet) chunks.push({ text: r.snippet, cite: n });
+        if (r.snippet) chunks.push({ text: r.snippet, cite: n, domain: r.domain || '' });
         if (r.title) chunks.push({ text: r.title, cite: n, title: true });
       }
     }
     if (m.name === 'fetch_page' && c.text) {
       const cite = domainCite[c.domain] || (maxN + 1);
       if (!domainCite[c.domain]) { maxN = cite; domainCite[c.domain] = cite; }
-      chunks.push({ text: c.text, cite });
+      chunks.push({ text: c.text, cite, domain: c.domain || '' });
     }
   }
   if (!chunks.length) return null;
@@ -566,6 +566,9 @@ function extractiveAnswerDetailed(messages, question) {
       const nt = norm(t);
       let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
+      if (/wikipedia/.test(ch.domain||'')) score += 5;
+      const keyHits = keys.filter(k=>nt.includes(k.slice(0,Math.max(4,k.length-1)))).length;
+      if (keys.length && keyHits >= Math.min(2,keys.length)) score += 6;
       const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(t);
       if (hasName) score += 2; // ism-familiya
       // Joy nomi gapda bo'lishi eng kuchli signal; boshqa hudud
@@ -585,17 +588,18 @@ function extractiveAnswerDetailed(messages, question) {
         if (qn.includes(w)) continue;
         score -= 5;
       }
-      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title });
+      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title, domain: ch.domain||'' });
     }
   }
   sentences.sort((a, b) => b.score - a.score);
   // Joy bor gaplar bo'lsa, joysiz gaplar (boshqa hudud) umuman olinmaydi;
   // sarlavha ham javob bo'lmaydi, agar matn gapi bo'lsa.
   let pool = sentences;
-  if (placeKey && pool.some(s => s.hasPlace && !s.title)) pool = pool.filter(s => s.hasPlace && !s.title);
+  if (isUzOfficialQuery(question) && placeKey && pool.some(s => s.hasPlace && !s.title)) pool = pool.filter(s => s.hasPlace && !s.title);
   else if (pool.some(s => !s.title)) pool = pool.filter(s => !s.title);
   const picked = [], seen = new Set();
-  for (const s of pool) {
+  const orderedPool = pool.length ? [pool[0], ...pool.slice(1).filter(x=>x.cite===pool[0].cite), ...pool.slice(1).filter(x=>x.cite!==pool[0].cite)] : pool;
+  for (const s of orderedPool) {
     const k = norm(s.t).slice(0, 80);
     if (seen.has(k)) continue; seen.add(k); picked.push(s);
     if (picked.length >= 2) break;
@@ -607,8 +611,14 @@ function extractiveAnswerDetailed(messages, question) {
   }
   const best = picked[0];
   const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(best.t);
-  const mainKey = keys.sort((a,b)=>b.length-a.length)[0] || ''; const strong = best.score >= 7 && hasName && (!placeKey || best.hasPlace) && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase());
-  const use = strong ? [best] : picked; return { text: use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
+  const mainKey = [...keys].sort((a,b)=>b.length-a.length)[0] || '';
+  const officialQ = isUzOfficialQuery(question);
+  const entityHits = keys.filter(k=>norm(best.t).includes(k.slice(0,Math.max(4,k.length-1)))).length;
+  const strong = officialQ
+    ? (best.score >= 7 && hasName && (!placeKey || best.hasPlace) && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase()))
+    : (best.score >= 8 && entityHits >= Math.min(2,keys.length) && best.t.length >= 40); // umumiy: Wikipedia intro / entity gap
+  const useCount = strong && !officialQ ? 2 : (strong ? 1 : 2);
+  const use = picked.filter(x=>x.cite===best.cite).slice(0, useCount); if(!use.length) use.push(best); return { text: use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
 }
 
 // Faktik javob rasmlari (Google AI kabi): shaxs/joy -> top-4 tiniq rasm,
@@ -621,6 +631,7 @@ function factualImageQuery(question, answerText) {
   let name = m ? m[1] : '';
   if (name) { const t = name.split(/\s+/).filter(w=>!/vich$|vna$/i.test(w)); if (t.length>=2 && /(ov|ev|ova|eva)$/i.test(t[0])) name = t[1]+' '+t[0]; else name = t.join(' '); }
   const place = (q.match(/([A-Z][a-z']+|\b[a-z']{4,}\b)\s+(?:shahar|tuman)/i)||[])[1] || '';
+  if (!isUzOfficialQuery(question)) return cleanGeneralQuery(question) || q; // Elon Musk
   if (name) return (name + ' ' + place).trim();
   return q;
 }
@@ -670,7 +681,7 @@ function officialOgImages(messages, question, answerText) {
   const out=[];
   for (const m of (messages||[]).slice(lastUserIdx+1)) {
     if (m.role!=='tool' || m.name!=='fetch_page') continue;
-    const c=m.content||{}; if (!OFFICIAL_IMG_DOMAINS.test(c.domain||'')) continue;
+    const c=m.content||{}; if (!OFFICIAL_IMG_DOMAINS.test(c.domain||'') && !/wikipedia\.org$|wikimedia\.org$/.test(c.domain||'')) continue;
     const hay=norm((c.title||'')+' '+(c.text||'').slice(0,1500)+' '+(c.url||''));
     const hits=toks.filter(t=>hay.includes(t.slice(0,Math.max(4,t.length-2)))).length;
     if (toks.length && hits < Math.min(2,toks.length)) continue;
@@ -678,6 +689,15 @@ function officialOgImages(messages, question, answerText) {
       if (!/^https?:\/\//.test(url) || /logo|icon|avatar|placeholder/i.test(url) || out.some(x=>x.url===url)) continue;
       const titleHits=toks.filter(t=>norm(c.title||'').includes(t.slice(0,Math.max(4,t.length-2)))).length; out.push({ url, thumb:url, title:(c.title||query).slice(0,90), source:c.domain, page:c.url||'', factual:true, official:true, _score:titleHits*3+hits+(c.domain==='gov.uz'?0:2) });
       break; // bitta maqoladan maks 1 rasm (og:image birinchi)
+    }
+  }
+  for (const m of (messages||[]).slice(lastUserIdx+1)) {
+    if (m.role!=='tool' || m.name!=='web_search') continue;
+    for (const r of (m.content?.results||[])) {
+      if (!r.image || !/^https?:\/\//.test(r.image)) continue;
+      const hay=norm((r.title||'')+' '+(r.snippet||''));
+      if (toks.length && toks.filter(t=>hay.includes(t.slice(0,Math.max(4,t.length-2)))).length < Math.min(2,toks.length)) continue;
+      out.push({ url:r.image, thumb:r.image, title:(r.title||query).slice(0,90), source:r.domain||'Wikipedia', page:r.url||'', factual:true, official:true, _score:9 });
     }
   }
   return dedupeImages(out.sort((a,b)=>b._score-a._score), 1).slice(0,4).map(({_score,...rest})=>rest);
@@ -691,8 +711,9 @@ async function factualImages(question, answerText, deadline, messages) {
     if (deadline && deadline-Date.now()<2500) return og;
     const imgs = await Promise.race([searchImages(query, 8), new Promise(r=>setTimeout(()=>r([]), Math.max(2000, Math.min(4500,(deadline||Date.now()+4500)-Date.now()-500))))]);
     // Rasm qidiruvidan ham faqat rasmiy domenlar (gov/kun/daryo/gazeta/qalampir/uza)
-    const official = (imgs||[]).filter(im => OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.page||im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()) || OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()));
-    const filtered = filterFactualImages(official, query);
+    const officialQ = isUzOfficialQuery(question);
+    const poolImgs = officialQ ? (imgs||[]).filter(im => OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.page||im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()) || OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})())) : (imgs||[]);
+    const filtered = filterFactualImages(poolImgs, query);
     return dedupeImages([...og, ...filtered], 1).slice(0,4);
   } catch(e) { return officialOgImages(messages, question, answerText); }
 }
@@ -748,7 +769,7 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
         serverSearched = true; groundingTried = true; // grounding (AI) endi kerak emas
         const q0 = fixUzTypos(lastUserText);
         const t0 = Date.now();
-        send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: 'Kun.uz / Gazeta.uz / Daryo.uz / Gov.uz / Bing', args: { query: q0.slice(0,120) } });
+        send({ type: 'tool_start', tool: 'web_search', icon: 'globe', label: 'Internetdan qidiryapman', source: isUzOfficialQuery(q0) ? 'Kun.uz / Gazeta.uz / Daryo.uz / Gov.uz / Bing' : 'Wikipedia / Bing / DuckDuckGo', args: { query: q0.slice(0,120) } });
         const fbId = 'srv' + Date.now();
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: fbId, name: 'web_search', args: { query: q0, count: 6 } }] });
         try {

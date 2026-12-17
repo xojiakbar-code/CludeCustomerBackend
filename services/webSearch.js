@@ -82,6 +82,38 @@ async function wikiSearch(q, fetchImpl, opts={}) {
   }
   return out;
 }
+// Umumiy faktik savol: "Elon Musk kim" -> "Elon Musk" ("kim" Kim Kardashian bo'lib ketardi)
+function isUzOfficialQuery(q){ return /hokim|rahbar|tuman|viloyat|shahar hokimi|vazir|prezident|deputat|mahalla/i.test(fixUzTypos(String(q||''))); }
+function cleanGeneralQuery(q){
+  return fixUzTypos(String(q||''))
+    .replace(/\b(kim|nima|qachon|qayerda|qayer|qaysi|qancha|nechta|necha|nega|qanday|haqida|who|what|when|where|which|why|how|is|are|was|were|the|кто|что|когда|где|какой|сколько)\b/gi,' ')
+    .replace(/[?.,!]+/g,' ').replace(/\s+/g,' ').trim();
+}
+// Wikipedia uz/en summary API: intro + rasm (umumiy shaxs/joy/tushuncha)
+async function wikiSummary(q, fetchImpl, opts={}) {
+  const entity = cleanGeneralQuery(q);
+  if (!entity || entity.split(/\s+/).length > 6) return [];
+  const out = [];
+  await Promise.all(['uz','en'].map(async lang => {
+    const api = `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&exintro=1&explaintext=1&inprop=url&pithumbsize=900&redirects=1&format=json&titles=` + encodeURIComponent(entity);
+    const txt = await fetchText(api, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(3000, opts.ms||3000), opts.debug, 'Wikipedia');
+    let j=null; try{ j=txt&&JSON.parse(txt); }catch(e){}
+    let page = Object.values(j?.query?.pages||{}).find(x=>x && !x.missing && x.extract);
+    if (!page) { // aniq sarlavha topilmasa qidirib birinchisini olamiz
+      const st = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(entity)}&srlimit=1&format=json`, fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(2500, opts.ms||2500), opts.debug, 'Wikipedia');
+      let sj=null; try{ sj=st&&JSON.parse(st); }catch(e){}
+      const title = sj?.query?.search?.[0]?.title;
+      if (!title || title.toLowerCase().split(/\s+/).filter(w=>entity.toLowerCase().includes(w)).length < Math.min(2, entity.split(/\s+/).length)) return;
+      const t2 = await fetchText(`https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&exintro=1&explaintext=1&inprop=url&pithumbsize=900&redirects=1&format=json&titles=` + encodeURIComponent(title), fetchImpl, { 'User-Agent': 'CludeCRM-Luna/1.0' }, Math.min(2500, opts.ms||2500), opts.debug, 'Wikipedia');
+      try{ j=t2&&JSON.parse(t2); }catch(e){ j=null; }
+      page = Object.values(j?.query?.pages||{}).find(x=>x && !x.missing && x.extract);
+    }
+    if (!page) return;
+    const item = mk(page.title + ' — Wikipedia', page.fullurl || `https://${lang}.wikipedia.org/wiki/`+encodeURIComponent(page.title.replace(/ /g,'_')), page.extract, 'Wikipedia');
+    if (item) { item.snippet = stripTags(page.extract).slice(0, 900); item.image = page.thumbnail?.source || page.original?.source || ''; item.lang = lang; out.push(item); }
+  }));
+  return out.sort((a,b)=>(a.lang==='uz'?0:1)-(b.lang==='uz'?0:1));
+}
 async function yandexSearch(q, fetchImpl, opts={}) {
   const html = await fetchText('https://yandex.com/search/?text=' + encodeURIComponent(q), fetchImpl, { 'Accept-Language': 'ru,en;q=0.8', Referer: 'https://yandex.com/' }, opts.ms||3500, opts.debug, 'Yandex');
   if (!html || /showcaptcha/i.test(html)) return [];
@@ -186,7 +218,7 @@ function fixUzTypos(s){
 function webVariants(q) {
   const raw = String(q || '').trim();
   const s = fixUzTypos(raw);
-  const variants = [s];
+  const variants = [isUzOfficialQuery(s) ? s : (cleanGeneralQuery(s) || s)];
   const isUzOfficial = /hokim|rahbar|tuman|viloyat|shahar|vazir|prezident|deputat|mahalla/i.test(s);
   if (isUzOfficial) {
     const base = s.replace(/\s+kim\s*\??$/i,'').trim();
@@ -227,7 +259,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   // Relevance oldindan: har urinishdan keyin yetarliligini tekshiramiz
   const normAll = x => String(x||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch').replace(/[’‘`ʻʼ']/g,'').replace(/[^a-z0-9 ]/g,' ');
   const stop = new Set(['tumani','tuman','viloyati','viloyat','hokimi','hokim','rahbari','rahbar','kim','qaysi','qancha','2025','2026','2024','official','site','gov','kun','gazeta','zamon','daryo','bbc','rahbariyat','hokimligi']);
-  const keyTerms = [...new Set(normAll(fixUzTypos(q)).split(/\s+/).filter(w => w.length >= 4 && !stop.has(w) && !/^\d+$/.test(w)))];
+  const keyTerms = [...new Set(normAll(isUzOfficialQuery(q) ? fixUzTypos(q) : cleanGeneralQuery(q)).split(/\s+/).filter(w => w.length >= 4 && !stop.has(w) && !/^\d+$/.test(w)))];
   const stem = w => w.slice(0, Math.max(5, w.length - 2));
   const isRelevant = r => {
     if (!keyTerms.length) return true;
@@ -247,11 +279,13 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const simple = fixUzTypos(q).replace(/\b20\d\d\b/g,'').replace(/\s+/g,' ').trim();
   const attempts = [];
   const pushAtt = (name, fn, query) => { if (query && !attempts.some(a => a.name===name && a.query===query)) attempts.push({ name, fn, query }); };
-  const isOfficial = /hokim|rahbar|tuman|viloyat|vazir|prezident/i.test(simple);
+  const isOfficial = isUzOfficialQuery(simple);
+  const generalQ = cleanGeneralQuery(simple) || simple;
+  if (!isOfficial) pushAtt('Wikipedia', wikiSummary, generalQ);
   if (isOfficial) pushAtt('Kun.uz/Gazeta/Daryo', directSiteSearch, simple);
   if (siteKun) pushAtt('Bing', bingRssSearch, siteKun);
   if (siteGov) pushAtt('Bing', bingRssSearch, siteGov);
-  pushAtt('Bing', bingRssSearch, simple);
+  pushAtt('Bing', bingRssSearch, isOfficial ? simple : generalQ);
   if (siteKun) pushAtt('DuckDuckGo', ddgSearch, siteKun);
   if (siteGov) pushAtt('DuckDuckGo', ddgHtmlSearch, siteGov);
   pushAtt('Bing', bingSearch, variants[0]);
@@ -268,6 +302,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
     if (remaining < 1200) break;
     const relBefore = collected.filter(isRelevant);
     const uniqDom = new Set(relBefore.map(x=>x.domain)).size; if (uniqDom >= 2 && relBefore.filter(trusted).length >= 2) break;
+    if (!isOfficial && relBefore.some(x=>/wikipedia/.test(x.domain) && (x.snippet||'').length > 120) && relBefore.length >= 4) break;
     const ms = Math.min(3000, remaining - 400);
     let r = [];
     try { r = await att.fn(att.query, fetchImpl, { ms, debug, deadline }); } catch (e) { r = []; }
@@ -281,7 +316,7 @@ async function webSearch(query, count, fetchImpl, onProgress, opts = {}) {
   const seenUrl = new Set(), perDomain = {}, uniq = [];
   const kw = [...new Set((fixUzTypos(q) + ' ' + variants.join(' ')).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !['qaysi','kompaniya','kompaniyaga','tegishli','qancha','beradi','official'].includes(w)))];
   const normUz = x => x.toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ç/g,'ch');
-  const rel = r => { const hay = normUz(r.title + ' ' + r.url + ' ' + r.snippet); const titleHay = normUz(r.title); let sc = -r._rank * 2; let scTitle = 0; for (const w of kw) if (w.length>4 && titleHay.includes(w.slice(0,Math.max(5,w.length-2)))) scTitle += 8; for (const w of kw) { if (hay.includes(w)) sc += 6; } if (/pricing|free|docs|official/.test(hay)) sc += 4; if (/(^|\.)gov\.uz$/.test(r.domain)) sc += 10; if (/^(kun|gazeta|daryo|uza|president|zamon)\.uz$/.test(r.domain)) sc += 18; if (/(^|\.)bbc\.(com|co\.uk)$/.test(r.domain)) sc += 14; if (r.source==='Brave') sc += 6; if (/\.uz$/.test(r.domain)) sc += 5; if (/hokim|rahbariyat/.test(hay)) sc += 6; if (kw.some(w => r.domain.startsWith(w + '.') || r.domain.includes('.' + w + '.'))) sc += 10; if (/wikipedia/.test(r.domain)) sc -= 2; if (!r.snippet && !/\.uz$/.test(r.domain)) sc -= 5; return sc + scTitle; };
+  const rel = r => { const hay = normUz(r.title + ' ' + r.url + ' ' + r.snippet); const titleHay = normUz(r.title); let sc = -r._rank * 2; let scTitle = 0; for (const w of kw) if (w.length>4 && titleHay.includes(w.slice(0,Math.max(5,w.length-2)))) scTitle += 8; for (const w of kw) { if (hay.includes(w)) sc += 6; } if (/pricing|free|docs|official/.test(hay)) sc += 4; if (/(^|\.)gov\.uz$/.test(r.domain)) sc += 10; if (/^(kun|gazeta|daryo|uza|president|zamon)\.uz$/.test(r.domain)) sc += 18; if (/(^|\.)bbc\.(com|co\.uk)$/.test(r.domain)) sc += 14; if (r.source==='Brave') sc += 6; if (/\.uz$/.test(r.domain)) sc += 5; if (/hokim|rahbariyat/.test(hay)) sc += 6; if (kw.some(w => r.domain.startsWith(w + '.') || r.domain.includes('.' + w + '.'))) sc += 10; if (/wikipedia/.test(r.domain)) sc += isUzOfficialQuery(q) ? -2 : 16; if ((r.snippet||'').length > 200) sc += 5; if (!r.snippet && !/\.uz$/.test(r.domain)) sc -= 5; return sc + scTitle; };
   collected.sort((a, b) => rel(b) - rel(a));
   for (const r of collected) {
     const key = r.url.split('#')[0].replace(/\/$/, '').toLowerCase();
@@ -342,4 +377,4 @@ async function fetchPage(url, fetchImpl, opts={}) {
   return { title: title.slice(0, 160), url: u.href, domain: domainOf(u.href), text, image: imgs[0] || '', images: imgs.slice(0,4) };
 }
 
-module.exports = { webSearch, fetchPage, webVariants, fixUzTypos, ddgSearch, ddgHtmlSearch, bingSearch, bingRssSearch, directSiteSearch, braveSearch, yandexSearch, wikiSearch, stripTags };
+module.exports = { webSearch, fetchPage, webVariants, fixUzTypos, cleanGeneralQuery, isUzOfficialQuery, wikiSummary, ddgSearch, ddgHtmlSearch, bingSearch, bingRssSearch, directSiteSearch, braveSearch, yandexSearch, wikiSearch, stripTags };
