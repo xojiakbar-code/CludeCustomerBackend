@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search12-general-wiki-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'confirm1-dock-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -257,7 +257,7 @@ function verifyAction(userId, token) {
 const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o'quvchi, o'qituvchi, xodim, guruh, fan, to'lov, davomat, hisobot). Isming so'ralsa "Men Luna" deb javob ber.
 - Salomlashish va oddiy savollarga vositasiz, rejasiz, to'g'ridan-to'g'ri qisqa javob ber.
 - "plan" faqat murakkab/ko'p bosqichli yoki yozish vazifasida: birinchi vosita(lar) bilan BIR javobda chaqir, 2-5 qadam, qadamlar FAQAT o'zbekcha (vosita nomini yozma). Oddiy grafik/qidiruv/rasm/o'qishda plan chaqirma.
-- Bir nechta yozish amali bo'lsa hammasini bitta javobda chaqir — tasdiq bitta kartada so'raladi.
+- Bir nechta yozish amali bo'lsa HAMMASINI bitta javobda parallel chaqir (masalan 5 o'quvchi = 5 ta add_student bitta javobda) — tasdiq bitta kartada bir marta so'raladi. Bittadan ketma-ket chaqirma.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
 - URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
 - Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
@@ -720,7 +720,7 @@ async function factualImages(question, answerText, deadline, messages) {
 
 function extractiveAnswer(messages, question) { const d = extractiveAnswerDetailed(messages, question); return d ? d.text : null; }
 
-async function runTurn(req, res, messages, existingSend, executed = []) {
+async function runTurn(req, res, messages, existingSend, executed = [], opts = {}) {
   const send = existingSend || streamer(res);
   try {
     const { s } = await getSettings(req.userId);
@@ -985,6 +985,26 @@ async function runTurn(req, res, messages, existingSend, executed = []) {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: e.message } });
         }
       }
+      if (writes.length && opts.autoApprove && !writes.some(c => toolByName[c.name]?.danger)) {
+        // Bitta tasdiqdan keyin shu turndagi qolgan yozishlar qayta so'ralmaydi
+        for (const call of writes) {
+          const tool = toolByName[call.name]; const t0 = Date.now();
+          send({ type: 'tool_start', tool: call.name, icon: tool.icon || 'pen-line', label: tool.label, source: tool.source, args: call.args });
+          try {
+            const out = await execute(req.userId, call.name, call.args, { provider, key, turn: turnState, onProgress: pr => send({ type: 'tool_progress', tool: call.name, ...pr }) });
+            if (out.images?.length) send({ type: 'images', images: await persistImages(req.userId, out.images) });
+            if (out.sources?.length) send({ type: 'sources', sources: out.sources });
+            send({ type: 'tool_end', tool: call.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
+            executed.push({ tool: call.name, label: tool.label, summary: out.summary, ok: true });
+            messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: out.data });
+          } catch (e) {
+            send({ type: 'tool_end', tool: call.name, ok: false, summary: e.message, durationMs: Date.now() - t0 });
+            executed.push({ tool: call.name, label: tool.label, summary: e.message, ok: false });
+            messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: e.message } });
+          }
+        }
+        continue;
+      }
       if (writes.length) {
         // Bir nechta yozish — bitta tasdiqlash kartasi
         const actions = writes.map(call => {
@@ -1065,7 +1085,7 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
     }
     messages.push({ role: 'tool', toolCallId: act.toolCallId || 'confirm', name: act.name, content });
   }
-  await runTurn(req, res, messages, send, executed);
+  await runTurn(req, res, messages, send, executed, { autoApprove: !!req.body?.approved });
 });
 
 module.exports = router;
