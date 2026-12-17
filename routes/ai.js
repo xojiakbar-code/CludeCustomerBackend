@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search10-official-images-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'search11-place-images-20261217',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -522,14 +522,16 @@ function streamer(res) {
 function extractiveAnswerDetailed(messages, question) {
   const norm = t => String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/[^a-z0-9' ]/g,' ');
   const stop = new Set(['kim','nima','qachon','qayerda','qancha','viloyati','tumani','tuman','haqida','uchun','bilan','andijon']);
-  const keys = norm(question).split(/\s+/).filter(w => w.length > 3 && !stop.has(w));
+  const keys = norm(fixUzTypos(String(question || ''))).split(/\s+/).filter(w => w.length > 3 && !stop.has(w));
   const chunks = []; // {text, cite}
   let maxN = 0;
   const domainCite = {};
   // FAQAT joriy turn: oldingi savol manbalari aralashmasin
   // (Buloqboshi savoliga Xonobod javobi chiqib ketardi)
   let lastUserIdx = -1; messages.forEach((m,i)=>{ if(m.role==='user') lastUserIdx=i; });
-  const placeKey = (norm(question).match(/([a-z']{4,})\s+(?:tumani|tuman|shahar|shahri)/)||[])[1] || '';
+  const qFixed = norm(fixUzTypos(String(question || '')));
+  const placeKey = (qFixed.match(/([a-z']{4,})\s+(?:tumani|tuman|shahar|shahri)/)||[])[1]
+    || keys.filter(k => !/hokim|rahbar/.test(k)).sort((a,b)=>b.length-a.length)[0] || '';
   for (const m of messages.slice(lastUserIdx+1)) {
     if (m.role !== 'tool') continue;
     const c = m.content || {};
@@ -564,13 +566,36 @@ function extractiveAnswerDetailed(messages, question) {
       const nt = norm(t);
       let score = keys.reduce((a, k) => a + (nt.includes(k) ? 2 : 0), 0);
       if (/hokim|rahbar|tayinland|lavozim/.test(nt)) score += 3;
-      if (/[A-Z][a-z']+\s+[A-Z][a-z']+/.test(t)) score += 2; // ism-familiya
-      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?4:0) });
+      const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(t);
+      if (hasName) score += 2; // ism-familiya
+      // Joy nomi gapda bo'lishi eng kuchli signal; boshqa hudud
+      // (Sirdaryo/Marhamat/Sardoba...) nomi bor gap jazolanadi —
+      // Buloqboshi savoliga Sirdaryo gapi chiqib ketardi.
+      const placeStem = placeKey ? placeKey.slice(0, Math.max(5, placeKey.length - 2)) : '';
+      const hasPlace = !!(placeStem && nt.includes(placeStem));
+      if (hasPlace) score += 8;
+      if (hasPlace && hasName) score += 4;
+      const REGIONS = ['sirdaryo','fargona',"farg'ona",'namangan','toshkent','samarqand','buxoro','xorazm','qashqadaryo','surxondaryo','jizzax','navoiy','qoraqalpogiston','andijon'];
+      const qn = norm(question);
+      for (const r of REGIONS) if (nt.includes(r) && !qn.includes(r)) score -= 7;
+      // "X tumani/shahri/viloyati" — savoldagi joy emas bo'lsa jazo
+      for (const mm of nt.matchAll(/([a-z']{4,})\s+(?:tumani|tumaniga|tuman|shahri|shahar|viloyati|viloyat)\b/g)) {
+        const w = mm[1];
+        if (placeKey && (w.startsWith(placeStem) || placeKey.startsWith(w.slice(0,5)))) continue;
+        if (qn.includes(w)) continue;
+        score -= 5;
+      }
+      if (score >= 3) sentences.push({ t, cite: ch.cite, score: score - (ch.title?6:0), hasPlace, hasName, title: !!ch.title });
     }
   }
   sentences.sort((a, b) => b.score - a.score);
+  // Joy bor gaplar bo'lsa, joysiz gaplar (boshqa hudud) umuman olinmaydi;
+  // sarlavha ham javob bo'lmaydi, agar matn gapi bo'lsa.
+  let pool = sentences;
+  if (placeKey && pool.some(s => s.hasPlace && !s.title)) pool = pool.filter(s => s.hasPlace && !s.title);
+  else if (pool.some(s => !s.title)) pool = pool.filter(s => !s.title);
   const picked = [], seen = new Set();
-  for (const s of sentences) {
+  for (const s of pool) {
     const k = norm(s.t).slice(0, 80);
     if (seen.has(k)) continue; seen.add(k); picked.push(s);
     if (picked.length >= 2) break;
@@ -582,7 +607,7 @@ function extractiveAnswerDetailed(messages, question) {
   }
   const best = picked[0];
   const hasName = /[A-Z][a-z']+\s+[A-Z][a-z']+/.test(best.t);
-  const mainKey = keys.sort((a,b)=>b.length-a.length)[0] || ''; const strong = best.score >= 7 && hasName && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase());
+  const mainKey = keys.sort((a,b)=>b.length-a.length)[0] || ''; const strong = best.score >= 7 && hasName && (!placeKey || best.hasPlace) && (!mainKey || norm(best.t).includes(mainKey.slice(0,Math.max(5,mainKey.length-2)))) && /hokim|rahbar|tayinland|lavozim/.test(best.t.toLowerCase()) && !/hokimligi —|rahbariyati sahifasi/.test(best.t.toLowerCase());
   const use = strong ? [best] : picked; return { text: use.map(s => s.t.replace(/[.!?]*$/, '') + ' [' + s.cite + '].').join(' '), score: best.score, strong };
 }
 
@@ -599,13 +624,31 @@ function factualImageQuery(question, answerText) {
   if (name) return (name + ' ' + place).trim();
   return q;
 }
+// Rasm dedupe: bir xil rasmning o'lcham variantlari (_m/_s/_1200x630, query)
+// bitta hisoblanadi; bitta maqoladan (page) maks 1 rasm.
+function imageKey(u) {
+  try { const x = new URL(u); const base = x.pathname.split('/').pop().toLowerCase()
+    .replace(/\.[a-z0-9]+$/,'').replace(/(_|-)(m|s|l|xl|xs|small|medium|large|thumb|thumbnail|crop|resized?)$/,'')
+    .replace(/(_|-)\d{2,4}x\d{2,4}$/,'').replace(/(_|-)\d{3,4}$/,'');
+    return x.hostname.replace(/^www\./,'') + '/' + base; } catch(e) { return String(u||''); }
+}
+function dedupeImages(imgs, maxPerPage = 1) {
+  const seen = new Set(), perPage = {}, out = [];
+  for (const im of imgs || []) {
+    const k = imageKey(im.url); if (seen.has(k)) continue;
+    const page = (im.page || '').split(/[?#]/)[0];
+    if (page && maxPerPage && (perPage[page] || 0) >= maxPerPage) continue;
+    seen.add(k); if (page) perPage[page] = (perPage[page] || 0) + 1; out.push(im);
+  }
+  return out;
+}
 function filterFactualImages(imgs, query) {
   const norm = t => String(t||'').toLowerCase().replace(/ş/g,'sh').replace(/ğ/g,'g').replace(/['’`]/g,'');
   const toks = norm(query).split(/\s+/).filter(w=>w.length>3 && !['shahar','tuman','hokimi','viloyat'].includes(w));
   const place = toks[toks.length-1] || '';
   const nameToks = toks.slice(0,-1); // ism+familiya (joy oxirgi)
   const stem = t => t.slice(0,Math.max(4,t.length-2));
-  return (imgs||[]).filter(im => /^https?:\/\//.test(im.url||''))
+  const sorted = (imgs||[]).filter(im => /^https?:\/\//.test(im.url||''))
     .map(im => { const hay = norm(im.title+' '+im.url+' '+(im.page||''));
       const nameHit = nameToks.filter(t=>hay.includes(stem(t))).length;
       const placeHit = place && hay.includes(stem(place)) ? 1 : 0;
@@ -614,8 +657,8 @@ function filterFactualImages(imgs, query) {
     // Ism sarlavha/sahifada bo'lishi SHART (faqat joy nomi yetmaydi —
     // maktab/jamoa rasmi chiqib ketardi); guruh/maktab rasmlari tashlanadi
     .filter(im => (!nameToks.length || (im._name>=Math.min(2,nameToks.length) || (im._name>=1 && im._hit>=4)) || (/hokim/.test(im._hay) && /tayinland|yangi hokim/.test(im._hay) && im._hit>=1)) && !/maktab|ixtisoslashtirilgan|oquvchi|jamoa|sinf|bogcha|school|classroom/.test(im._hay))
-    .sort((a,b)=> (b._name-a._name) || (b._portrait-a._portrait) || (b._hit-a._hit) || (a._vid-b._vid))
-    .slice(0,4).map(({_hit,_vid,_name,_portrait,_hay,...rest})=>rest);
+    .sort((a,b)=> (b._name-a._name) || (b._portrait-a._portrait) || (b._hit-a._hit) || (a._vid-b._vid));
+  return dedupeImages(sorted, 1).slice(0,4).map(({_hit,_vid,_name,_portrait,_hay,...rest})=>rest);
 }
 const OFFICIAL_IMG_DOMAINS = /(^|\.)(gov|kun|daryo|gazeta|qalampir|uza|zamon|president)\.uz$/i;
 function officialOgImages(messages, question, answerText) {
@@ -634,9 +677,10 @@ function officialOgImages(messages, question, answerText) {
     for (const url of (c.images?.length?c.images:[c.image]).filter(Boolean)) {
       if (!/^https?:\/\//.test(url) || /logo|icon|avatar|placeholder/i.test(url) || out.some(x=>x.url===url)) continue;
       const titleHits=toks.filter(t=>norm(c.title||'').includes(t.slice(0,Math.max(4,t.length-2)))).length; out.push({ url, thumb:url, title:(c.title||query).slice(0,90), source:c.domain, page:c.url||'', factual:true, official:true, _score:titleHits*3+hits+(c.domain==='gov.uz'?0:2) });
+      break; // bitta maqoladan maks 1 rasm (og:image birinchi)
     }
   }
-  return out.sort((a,b)=>b._score-a._score).slice(0,4).map(({_score,...rest})=>rest);
+  return dedupeImages(out.sort((a,b)=>b._score-a._score), 1).slice(0,4).map(({_score,...rest})=>rest);
 }
 async function factualImages(question, answerText, deadline, messages) {
   try {
@@ -649,9 +693,7 @@ async function factualImages(question, answerText, deadline, messages) {
     // Rasm qidiruvidan ham faqat rasmiy domenlar (gov/kun/daryo/gazeta/qalampir/uza)
     const official = (imgs||[]).filter(im => OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.page||im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()) || OFFICIAL_IMG_DOMAINS.test((()=>{try{return new URL(im.url).hostname.replace(/^www\./,'')}catch(e){return ''}})()));
     const filtered = filterFactualImages(official, query);
-    const merged=[...og];
-    for (const im of filtered) if (!merged.some(x=>x.url===im.url)) merged.push(im);
-    return merged.slice(0,4);
+    return dedupeImages([...og, ...filtered], 1).slice(0,4);
   } catch(e) { return officialOgImages(messages, question, answerText); }
 }
 
@@ -1007,4 +1049,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages, officialOgImages };
+module.exports._test = { streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isTrivialAnswer, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, filterFactualImages, officialOgImages, dedupeImages, imageKey };
