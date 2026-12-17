@@ -7,7 +7,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
-const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
+const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, parsePaymentMethod, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { fixUzTypos, cleanGeneralQuery, isUzOfficialQuery } = require('../services/webSearch');
@@ -257,6 +257,7 @@ function verifyAction(userId, token) {
 const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o'quvchi, o'qituvchi, xodim, guruh, fan, to'lov, davomat, hisobot). Isming so'ralsa "Men Luna" deb javob ber.
 - Salomlashish va oddiy savollarga vositasiz, rejasiz, to'g'ridan-to'g'ri qisqa javob ber.
 - "plan" faqat murakkab/ko'p bosqichli yoki yozish vazifasida: birinchi vosita(lar) bilan BIR javobda chaqir, 2-5 qadam, qadamlar FAQAT o'zbekcha (vosita nomini yozma). Oddiy grafik/qidiruv/rasm/o'qishda plan chaqirma.
+- To'lov usulini foydalanuvchi aytgani kabi add_payment methodga yoz: uzum=Uzum, click=Click, payme=Payme, paynet=Paynet, humo=Humo, uzcard=Uzcard, visa=Visa, mastercard=Mastercard, applepay, googlepay, naqd=cash. Uzum deganda HECH QACHON cash yozma.
 - Bir nechta yozish amali bo'lsa HAMMASINI bitta javobda parallel chaqir (masalan 5 o'quvchi = 5 ta add_student bitta javobda) — tasdiq bitta kartada bir marta so'raladi. Bittadan ketma-ket chaqirma.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
 - URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
@@ -953,6 +954,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         const tool = toolByName[call.name];
         if (!tool) { messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: 'Noma\'lum vosita' } }); continue; }
         call.args = normalizeToolArgs(call.name, call.args);
+        if (call.name === 'add_payment') { const m = parsePaymentMethod(lastUserText); if (m) call.args.method = m; }
         if (call.name === 'plan') {
           send({ type: 'plan', steps: normalizePlanSteps(call.args) });
           messages.push({ role: 'tool', toolCallId: call.id, name: 'plan', content: { ok: true } });

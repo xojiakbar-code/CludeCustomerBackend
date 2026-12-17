@@ -80,6 +80,32 @@ function periodRange(period, from, to) {
 // ── Tayyor grafik agregatlari: model ro'yxatni o'zi hisoblamaydi (1 data raund) ──
 const METHOD_LABELS = { cash: 'Naqd pul', click: 'Click', paynet: 'Paynet', payme: 'Payme', uzum: 'Uzum', uzcard: 'Uzcard', humo: 'Humo', visa: 'Visa', mastercard: 'Mastercard', applepay: 'Apple Pay', googlepay: 'Google Pay', other: 'Boshqa', card: 'Karta', bank: "Bank o'tkazmasi" };
 const methodKey = p => String(pick(p, 'paymentmethod', 'paymentMethod') || 'other').toLowerCase().replace(/[\s_-]/g, '');
+// To'lov usuli: model cash deb adashsa ham foydalanuvchi matni ustun (Uzum != Naqd)
+const METHOD_PATTERNS = [
+  ['applepay', /apple\s*pay|эпл\s*пей/i], ['googlepay', /google\s*pay|гугл\s*пей/i],
+  ['mastercard', /master\s*card|мастеркард/i], ['visa', /\bvisa|виза/i],
+  ['uzcard', /uz\s*card|узкар[дт]/i], ['humo', /\bhumo|хумо/i],
+  ['uzum', /\buzum|узум/i], ['paynet', /pay\s*net|пайнет/i],
+  ['payme', /pay\s*me|пайми/i], ['click', /\bclick|\bklik|клик/i],
+  ['cash', /naqd|\bnqd|naxt|\bcash|налич/i],
+];
+function parsePaymentMethod(text) {
+  const t = String(text || '').replace(/[’‘`ʻʼ]/g, "'");
+  // Oxirgi aytilgan usul olinadi ("naqd emas, uzumda qil")
+  let best = null, bestAt = -1;
+  for (const [key, re] of METHOD_PATTERNS) {
+    const g = new RegExp(re.source, 'gi'); let m;
+    while ((m = g.exec(t))) { if (m.index > bestAt) { bestAt = m.index; best = key; } }
+  }
+  return best;
+}
+function normalizeMethodValue(v) {
+  if (!v) return undefined;
+  const k = String(v).toLowerCase().replace(/[\s_-]/g, '');
+  if (METHOD_LABELS[k]) return k;
+  if (k === 'boshqa') return 'other';
+  return parsePaymentMethod(v) || undefined;
+}
 const chartReady = (type, title, labels, series, unit, extra = {}) => ({
   type, title, labels, series, unit, ...extra,
   note: "make_chartga shu type/title/labels/series/unitni aynan ber."
@@ -294,7 +320,7 @@ function normalizeToolArgs(name, args) {
   if (name === 'fetch_page') alias('url', 'link', 'href', 'page');
   if ((name === 'get_profile' || name === 'edit_record' || name === 'delete_record') && !a.kind) a.kind = 'student';
   if (name === 'mark_attendance') { if (!a.kind) a.kind = 'student'; if (!a.status) a.status = 'present'; }
-  if (name === 'add_payment' && !a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income';
+  if (name === 'add_payment') { alias('method', 'paymentMethod', 'paymentmethod', 'usul', 'tolovUsuli'); a.method = normalizeMethodValue(a.method); if (!a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income'; }
   if (name === 'add_staff') { if (!a.position) a.position = 'Xodim'; if (a.salary === undefined) a.salary = 0; }
   if (name === 'add_notification') { if (!a.title) a.title = 'Bildirishnoma'; if (!a.message) a.message = a.title; }
   if (name === 'chart_data') {
@@ -310,7 +336,7 @@ function describeAction(name, rawArgs = {}) {
   const a = normalizeToolArgs(name, rawArgs);
   const amt = a.amount || a.monthlyPayment || a.salary;
   const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
-  return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
+  return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${name === 'add_payment' && a.method ? ' — ' + (METHOD_LABELS[a.method] || a.method) : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
 }
 
 // ── Qidiruv iqtisodi: bitta turnda odatda 1 ta web_search (Groq TPM tejash) ──
@@ -510,7 +536,7 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       if (a.type !== 'other_income') {
         await applyPaymentToOldestDebts({ adminId: userId, entityType: a.type === 'teacher_salary' ? 'teacher' : 'student', entityId: a.type === 'teacher_salary' ? row.teacherid : row.studentid, amount: row.amount, paymentId: row.id, paidAt: now }).catch(() => {});
       }
-      return { data: row, summary: `To'lov yozildi: ${fmt(a.amount)} (${a.type})` };
+      return { data: row, summary: `To'lov yozildi: ${fmt(a.amount)} (${a.type}, ${METHOD_LABELS[a.method || 'cash']})` };
     }
     case 'mark_attendance': {
       const table = TABLES[a.kind];
@@ -742,4 +768,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage };
+module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage, parsePaymentMethod, normalizeMethodValue, METHOD_LABELS };
