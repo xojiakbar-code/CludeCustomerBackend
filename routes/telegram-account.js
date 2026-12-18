@@ -1,12 +1,127 @@
+// Telegram account linking: MTProto user auth (phone -> code -> 2FA) via GramJS.
+// Legacy bot deep-link kept at /link-code. Sessions stored AES-256-GCM encrypted
+// in telegramsettings.ownerTelegramMtproto.sessionEnc; never returned to frontend.
+const ex = require('express'); const router = ex.Router(); const crypto = require('crypto');
+const { supabase } = require('../config/supabase'); const { authAdminCustomer } = require('../middleware/auth');
+const { decryptToken } = require('../utils/tokenHelpers'); const telegramBot = require('../telegram-bot');
+const { encrypt, decrypt } = require('../config/crypto');
+const tg = require('../services/telegramUserAuth');
+const pick = (o, ...n) => { for (const k of n) if (o && o[k] != null) return o[k]; };
+async function getAdmin(id) { const { data } = await supabase.from('admincustomers').select('*').eq('id', String(id)).maybeSingle(); let s = pick(data, 'telegramsettings', 'telegramSettings') || {}; if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } } return { admin: data, s }; }
+async function save(id, s) { const { error } = await supabase.from('admincustomers').update({ telegramsettings: s, updatedat: new Date().toISOString() }).eq('id', String(id)); if (error) throw error; }
+// Fresh re-read + merge one key, so parallel settings writes are not clobbered.
+async function saveKey(id, key, value) {
+  const { s } = await getAdmin(id);
+  if (value == null) delete s[key]; else s[key] = value;
+  await save(id, s); return s;
+}
+function maskPhone(p) { const d = String(p || '').replace(/\D/g, ''); return d.length > 4 ? '+' + d.slice(0, 3) + '•••' + d.slice(-2) : null; }
+function status(s) {
+  const m = s.ownerTelegramMtproto || null; const o = s.ownerTelegram || null;
+  const acc = m || o;
+  const pend = s.ownerTelegramPending;
+  return {
+    configured: tg.apiConfig().configured, apiConfigured: tg.apiConfig().configured,
+    botConfigured: !!s.botToken, botUsername: s.botUsername || (s.botToken ? 'cludecrm_bot' : null),
+    linked: !!(m && m.sessionEnc) || !!o, method: m && m.sessionEnc ? 'mtproto' : (o ? 'bot' : null),
+    account: acc ? { telegramId: acc.telegramId, username: acc.username || null, firstName: acc.firstName || '', lastName: acc.lastName || '', phone: maskPhone(acc.phone), linkedAt: acc.linkedAt } : null,
+    pendingStage: pend && new Date(pend.expiresAt) > new Date() ? pend.stage : null,
+    pending: !!(s.ownerTelegramLink && new Date(s.ownerTelegramLink.expiresAt) > new Date()),
+  };
+}
+function fail(res, e) {
+  const m = tg.mapError(e);
+  const http = m.code === 'flood_wait' ? 429 : 400;
+  return res.status(http).json({ success: false, code: m.code, seconds: m.seconds || undefined, message: m.code });
+}
+function notConfigured(res) {
+  return res.status(400).json({ success: false, code: 'api_not_configured', message: 'TELEGRAM_API_ID va TELEGRAM_API_HASH serverda sozlanmagan' });
+}
+router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
-const ex=require('express');const router=ex.Router();const crypto=require('crypto');
-const {supabase}=require('../config/supabase');const {authAdminCustomer}=require('../middleware/auth');
-const {decryptToken}=require('../utils/tokenHelpers');const telegramBot=require('../telegram-bot');
-const pick=(o,...n)=>{for(const k of n)if(o&&o[k]!=null)return o[k]};
-async function getAdmin(id){const {data}=await supabase.from('admincustomers').select('*').eq('id',String(id)).maybeSingle();let s=pick(data,'telegramsettings','telegramSettings')||{};if(typeof s==='string'){try{s=JSON.parse(s)||{}}catch{s={}}}return{admin:data,s}}
-async function save(id,s){const {error}=await supabase.from('admincustomers').update({telegramsettings:s,updatedat:new Date().toISOString()}).eq('id',String(id));if(error)throw error}
-function status(s){const o=s.ownerTelegram||null;return{configured:!!s.botToken,botUsername:s.botUsername||(s.botToken?'cludecrm_bot':null),linked:!!o,account:o?{telegramId:o.telegramId,username:o.username||null,firstName:o.firstName||'',lastName:o.lastName||'',linkedAt:o.linkedAt}:null,pending:!!(s.ownerTelegramLink&&new Date(s.ownerTelegramLink.expiresAt)>new Date())}}
-router.get('/',authAdminCustomer,async(req,res)=>{try{const{s}=await getAdmin(req.userId);res.json({success:true,...status(s)})}catch(e){res.status(500).json({success:false,message:e.message})}});
-router.post('/link-code',authAdminCustomer,async(req,res)=>{try{const{admin,s}=await getAdmin(req.userId);if(!admin)return res.status(404).json({success:false,message:'Foydalanuvchi topilmadi'});const token=s.botToken?decryptToken(s.botToken):null;if(!token)return res.status(400).json({success:false,code:'bot_not_configured',message:'Asosiy Telegram bot hali ulanmagan'});const code=crypto.randomBytes(18).toString('base64url');s.ownerTelegramLink={hash:crypto.createHash('sha256').update(code).digest('hex'),expiresAt:new Date(Date.now()+10*60e3).toISOString()};await save(req.userId,s);try{await telegramBot.setupWebhookForBot(token,'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev')}catch(e){}const bot=s.botUsername||'cludecrm_bot';res.json({success:true,deepLink:`https://t.me/${bot}?start=link_${code}`,expiresInSeconds:600,botUsername:bot})}catch(e){res.status(500).json({success:false,message:e.message})}});
-router.delete('/',authAdminCustomer,async(req,res)=>{try{const{s}=await getAdmin(req.userId);delete s.ownerTelegram;delete s.ownerTelegramLink;await save(req.userId,s);res.json({success:true,linked:false})}catch(e){res.status(500).json({success:false,message:e.message})}});
-module.exports=router;
+// Step 1: phone -> Telegram sends login code to the user's Telegram app/SMS.
+router.post('/phone', authAdminCustomer, async (req, res) => {
+  try {
+    if (!tg.apiConfig().configured) return notConfigured(res);
+    const phone = tg.normalizePhone(req.body && req.body.phone);
+    if (!phone) return res.status(400).json({ success: false, code: 'phone_invalid', message: 'phone_invalid' });
+    const r = await tg.sendCode(phone);
+    await saveKey(req.userId, 'ownerTelegramPending', {
+      stage: 'code', phone, phoneCodeHash: r.phoneCodeHash,
+      sessionEnc: encrypt(r.session), attempts: 0,
+      expiresAt: new Date(Date.now() + 10 * 60e3).toISOString(),
+    });
+    res.json({ success: true, stage: 'code', isCodeViaApp: r.isCodeViaApp, phone: maskPhone(phone) });
+  } catch (e) { if (e.code === 'api_not_configured') return notConfigured(res); fail(res, e); }
+});
+
+async function finishLink(req, res, session, account) {
+  const linkedAt = new Date().toISOString();
+  const { s } = await getAdmin(req.userId);
+  s.ownerTelegramMtproto = { sessionEnc: encrypt(session), ...account, linkedAt };
+  s.ownerTelegram = { telegramId: account.telegramId, username: account.username, firstName: account.firstName, lastName: account.lastName, linkedAt };
+  delete s.ownerTelegramPending; delete s.ownerTelegramLink;
+  await save(req.userId, s);
+  res.json({ success: true, linked: true, method: 'mtproto', account: { ...account, phone: maskPhone(account.phone), linkedAt } });
+}
+function pendingOf(s, stage) {
+  const p = s.ownerTelegramPending;
+  if (!p || p.stage !== stage || new Date(p.expiresAt) <= new Date()) return null;
+  return p;
+}
+// Step 2: login code (may require 2FA password next).
+router.post('/code', authAdminCustomer, async (req, res) => {
+  try {
+    if (!tg.apiConfig().configured) return notConfigured(res);
+    const code = String((req.body && req.body.code) || '').replace(/\D/g, '');
+    if (!/^\d{5,6}$/.test(code)) return res.status(400).json({ success: false, code: 'code_invalid', message: 'code_invalid' });
+    const { s } = await getAdmin(req.userId); const p = pendingOf(s, 'code');
+    if (!p) return res.status(400).json({ success: false, code: 'code_expired', message: 'code_expired' });
+    if ((p.attempts || 0) >= 5) { await saveKey(req.userId, 'ownerTelegramPending', null); return res.status(429).json({ success: false, code: 'too_many_attempts', message: 'too_many_attempts' }); }
+    let r;
+    try {
+      r = await tg.signInWithCode({ session: decrypt(p.sessionEnc), phone: p.phone, phoneCodeHash: p.phoneCodeHash, code });
+    } catch (e) {
+      p.attempts = (p.attempts || 0) + 1; await saveKey(req.userId, 'ownerTelegramPending', p);
+      return fail(res, e);
+    }
+    if (r.passwordNeeded) {
+      await saveKey(req.userId, 'ownerTelegramPending', { ...p, stage: 'password', sessionEnc: encrypt(r.session), attempts: 0, expiresAt: new Date(Date.now() + 10 * 60e3).toISOString() });
+      return res.json({ success: true, stage: 'password', passwordNeeded: true });
+    }
+    await finishLink(req, res, r.session, r.account);
+  } catch (e) { fail(res, e); }
+});
+// Step 3 (only if 2FA enabled): cloud password.
+router.post('/password', authAdminCustomer, async (req, res) => {
+  try {
+    if (!tg.apiConfig().configured) return notConfigured(res);
+    const password = String((req.body && req.body.password) || '');
+    if (!password) return res.status(400).json({ success: false, code: 'password_invalid', message: 'password_invalid' });
+    const { s } = await getAdmin(req.userId); const p = pendingOf(s, 'password');
+    if (!p) return res.status(400).json({ success: false, code: 'code_expired', message: 'code_expired' });
+    if ((p.attempts || 0) >= 5) { await saveKey(req.userId, 'ownerTelegramPending', null); return res.status(429).json({ success: false, code: 'too_many_attempts', message: 'too_many_attempts' }); }
+    let r;
+    try {
+      r = await tg.signInWithPassword({ session: decrypt(p.sessionEnc), phone: p.phone, password });
+    } catch (e) {
+      p.attempts = (p.attempts || 0) + 1; await saveKey(req.userId, 'ownerTelegramPending', p);
+      return fail(res, e);
+    }
+    await finishLink(req, res, r.session, r.account);
+  } catch (e) { fail(res, e); }
+});
+
+router.delete('/', authAdminCustomer, async (req, res) => {
+  try {
+    const { s } = await getAdmin(req.userId);
+    const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
+    if (enc && tg.apiConfig().configured) { try { await tg.logOut(decrypt(enc)); } catch (_) {} }
+    delete s.ownerTelegram; delete s.ownerTelegramLink; delete s.ownerTelegramMtproto; delete s.ownerTelegramPending;
+    await save(req.userId, s); res.json({ success: true, linked: false });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// Legacy bot deep-link (kept; panel now uses phone/code above).
+router.post('/link-code', authAdminCustomer, async (req, res) => { try { const { admin, s } = await getAdmin(req.userId); if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi' }); const token = s.botToken ? decryptToken(s.botToken) : null; if (!token) return res.status(400).json({ success: false, code: 'bot_not_configured', message: 'Asosiy Telegram bot hali ulanmagan' }); const code = crypto.randomBytes(18).toString('base64url'); s.ownerTelegramLink = { hash: crypto.createHash('sha256').update(code).digest('hex'), expiresAt: new Date(Date.now() + 10 * 60e3).toISOString() }; await save(req.userId, s); try { await telegramBot.setupWebhookForBot(token, 'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev'); } catch (e) {} const bot = s.botUsername || 'cludecrm_bot'; res.json({ success: true, deepLink: `https://t.me/${bot}?start=link_${code}`, expiresInSeconds: 600, botUsername: bot }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
+module.exports = router;

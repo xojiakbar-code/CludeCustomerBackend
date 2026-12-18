@@ -28,6 +28,7 @@
     "node-telegram-bot-api": "^0.66.0",
     "redis": "^4.6.13",
     "sharp": "^0.33.5",
+    "telegram": "^2.26.22",
     "web-push": "^3.6.7"
   },
   "devDependencies": {
