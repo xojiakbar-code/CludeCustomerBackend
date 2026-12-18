@@ -25,7 +25,7 @@ function parseSendAt(args = {}, now = new Date()) {
   let sendAt = new Date(Date.UTC(y, mo, d, hh, mm) - TZ_OFFSET_MS);
   const tomorrow = /ertaga|tomorrow|завтра/i.test(String(args.day || args.kun || '') + ' ' + dateStr);
   if (tomorrow && !dm) sendAt = new Date(sendAt.getTime() + 86400000);
-  else if (!dm && sendAt.getTime() <= now.getTime() + 5000) sendAt = new Date(sendAt.getTime() + 86400000);
+  else if (sendAt.getTime() <= now.getTime() + 5000) sendAt = new Date(sendAt.getTime() + 86400000); // o'tgan vaqt (bugungi sana bilan ham) => ertaga
   if (sendAt.getTime() <= now.getTime()) throw new Error('Vaqt o\'tib ketgan: ' + fmtTashkent(sendAt));
   if (sendAt.getTime() - now.getTime() > 31 * 86400000) throw new Error('Vaqt juda uzoq (maks 31 kun)');
   return sendAt;

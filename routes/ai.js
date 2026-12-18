@@ -416,6 +416,33 @@ function explicitPoofScheduleCall(userText,args){
   const timeHit=u.includes(hh+':'+mm)||u.includes(hh+' '+mm)||u.includes(hh+'.'+mm)||u.includes(String(Number(hh))+' '+mm);
   return chatHit&&u.includes(text)&&timeHit;
 }
+// Deterministik ajratish: model argslariga ishonmaymiz. Misol:
+// "... soat 22 47 da poof ni och va clude_crm ga shu xabarni yozib qoy Poof"
+// => {chat:'clude_crm', text:'Poof', time:'22:47'} (sana yo'q => o'tgan vaqt ertaga)
+function parsePoofScheduleRequest(userText){
+  const raw=String(userText||'').trim(); const x=poofNorm(raw);
+  if(!hasPoofScheduleText(raw)) return null;
+  const tm=x.match(/\b([01]?\d|2[0-3])[:.\s]([0-5]\d)\b/); if(!tm) return null;
+  const time=String(tm[1]).padStart(2,'0')+':'+tm[2];
+  // Qabul qiluvchi: "X ga" (username yoki ism), vaqt/poof so'zlari emas
+  let chat=''; const ga=[...raw.matchAll(/@?([\p{L}\p{N}_][\p{L}\p{N}_.'-]{1,60})\s+ga\b/giu)];
+  for(const g of ga){ const c=g[1].replace(/^@/,''); if(!/^(poof|poff|telegram|chat|soat|shu|xabarni|uni|buni)$/i.test(c)) chat=c; }
+  if(!chat){ const at=raw.match(/@([\p{L}\p{N}_]{3,64})/u); if(at) chat=at[1]; }
+  // Matn: tirnoq > "deb" oldi > yozib qo'y/yubor dan keyingi qism > ikki nuqta
+  let text='';
+  const q=raw.match(/["«“]([^"»”]{1,500})["»”]/)||raw.match(/'([^']{1,500})'/);
+  if(q) text=q[1].trim();
+  if(!text){ const d=raw.match(/(?:^|\s)([\p{L}\p{N}][^,.;]{0,300}?)\s+deb\s+(?:xabar\s+)?(?:yoz|yubor|jo'nat)/iu); if(d) text=d[1].trim().replace(/^.*\bga\s+/i,'').trim(); }
+  if(!text){ const a=raw.match(/(?:yozib\s*(?:qo'y|qoy|qo‘y)|yozib\s+yubor|yuborib\s*(?:qo'y|qoy)|yozgin|yuborgin|yoz|yubor)\s*[:\-]?\s+(.+)$/iu); if(a) text=a[1].trim(); }
+  if(!text){ const c=raw.match(/(?:xabar|matn|message)\s*:\s*(.+)$/iu); if(c) text=c[1].trim(); }
+  text=text.replace(/^(shu\s+)?(xabarni|xabar|matnni|matn)\s+/i,'').replace(/[.\s]+$/,'').trim();
+  if(!chat||!text||text.length>500) return null;
+  if(/^(poof|poff)$/i.test(text)) text='Poof';
+  const out={chat,text,time};
+  const dm=raw.match(/\b(\d{4}-\d{2}-\d{2})\b/); if(dm) out.date=dm[1];
+  else if(/ertaga|tomorrow|завтра/i.test(raw)) out.day='ertaga';
+  return out;
+}
 function selectTools(messages) {
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
   const t = routingText(messages).toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
@@ -608,7 +635,7 @@ const stripFakeUrls = t => String(t || '')
   .replace(/^.*\(namuna URL[^\n]*$/gim, '')
   .replace(/https?:\/\/\S+\.(?:jpg|jpeg|png|webp|gif)(?:\?\S*)?/gi, '')
   .replace(/\n{3,}/g, '\n\n').trim();
-const stripToolLeak = t => String(t||'').replace(/\[Vosita chaqiruvi:[^\]]*\]/gi,'').replace(/\[Tool call:[^\]]*\]/gi,'').replace(/web_search\s*\{[^}]*\}/gi,'').replace(/\n{3,}/g,'\n\n').trim();
+const stripToolLeak = t => String(t||'').replace(/\[Vosita chaqiruvi:[^\]]*\]/gi,'').replace(/\[Tool call:[^\]]*\]/gi,'').replace(/web_search\s*\{[^}]*\}/gi,'').replace(/^[ \t`]*\b(?:poof|web|search|add|edit|delete|mark|list|get|make|generate|chart|reports|dashboard|attendance)_[a-z_]+\s*\([^\n]*\)[ \t`]*$/gim,'').replace(/\n{3,}/g,'\n\n').trim();
 const cleanAnswer = t => stripToolLeak(stripFakeUrls(stripEmoji(t)));
 // NDJSON stream yordamchisi
 function streamer(res) {
@@ -1269,6 +1296,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "CRM savolida rasm chiqmaydi. Faqat raqamli qisqa javob ber." } });
           continue;
         }
+        if (call.name === 'poof_schedule_message') { const det = parsePoofScheduleRequest(lastUserText); if (det) call.args = det; }
         if (call.name === 'poof_schedule_message' && !explicitPoofScheduleCall(lastUserText, call.args)) {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "Reja yaratilmadi: vaqt, qabul qiluvchi va matn aniq aytilmadi. Ularni so'ra, o'zingdan to'qima." } });
           continue;
@@ -1410,4 +1438,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
+module.exports._test = { isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };

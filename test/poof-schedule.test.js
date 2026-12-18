@@ -28,3 +28,10 @@ test('example sentence routes to schedule tool only', () => {
 test('check-unread never schedules', () => {
   assert.equal(ai.hasPoofScheduleText('poofda kimdir xabar yozdimi tekshir soat 22:47'), false);
 });
+test('deterministic parse: text Poof, no date, past rolls tomorrow', () => {
+  const s="Men uxlashga yotmoqdaman soat 22 47 da poof ni och va clude_crm ga shu xabarni yozib qoy Poof";
+  assert.deepEqual(ai.parsePoofScheduleRequest(s), {chat:'clude_crm',text:'Poof',time:'22:47'});
+  const now=new Date('2026-12-18T17:53:00Z');
+  assert.equal(fmtTashkent(parseSendAt({time:'22:47',date:'2026-12-18'},now)),'2026-12-19 22:47');
+  assert.equal(ai.cleanAnswer('poof_schedule_message(chat_id="clude_crm", message="Poof")'),'');
+});
