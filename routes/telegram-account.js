@@ -11,9 +11,15 @@ async function getAdmin(id) { const { data } = await supabase.from('admincustome
 async function save(id, s) { const { error } = await supabase.from('admincustomers').update({ telegramsettings: s, updatedat: new Date().toISOString() }).eq('id', String(id)); if (error) throw error; }
 // Fresh re-read + merge one key, so parallel settings writes are not clobbered.
 async function saveKey(id, key, value) {
-  const { s } = await getAdmin(id);
-  if (value == null) delete s[key]; else s[key] = value;
-  await save(id, s); return s;
+  for (let i = 0; i < 3; i++) {
+    const { s } = await getAdmin(id);
+    if (value == null) delete s[key]; else s[key] = value;
+    await save(id, s);
+    const { s: back } = await getAdmin(id);
+    const ok = value == null ? back[key] == null : JSON.stringify(back[key]) === JSON.stringify(value);
+    if (ok) return back;
+  }
+  const { s } = await getAdmin(id); return s;
 }
 function maskPhone(p) { const d = String(p || '').replace(/\D/g, ''); return d.length > 4 ? '+' + d.slice(0, 3) + '•••' + d.slice(-2) : null; }
 function status(s) {
@@ -31,10 +37,19 @@ function status(s) {
     pending: !!(s.ownerTelegramLink && new Date(s.ownerTelegramLink.expiresAt) > new Date()),
   };
 }
-function fail(res, e) {
+function fail(res, e, stage) {
   const m = tg.mapError(e);
+  // Exact reason for the UI (Telegram error names are not secrets) + server log.
+  const detail = String((e && (e.errorMessage || e.message)) || '').slice(0, 120) || m.code;
+  console.error('[telegram-account]', stage || '', m.code, detail);
   const http = m.code === 'flood_wait' ? 429 : 400;
-  return res.status(http).json({ success: false, code: m.code, seconds: m.seconds || undefined, message: m.code });
+  return res.status(http).json({ success: false, code: m.code, detail, seconds: m.seconds || undefined, message: m.code });
+}
+// Session decrypt: new tg2 format (api-derived key, same on both hosts),
+// legacy TOKEN_ENCRYPTION_KEY format as fallback.
+function decSession(enc) { return tg.decryptSession(enc) || decrypt(enc); }
+function sessionLost(res) {
+  return res.status(400).json({ success: false, code: 'session_expired', detail: 'pending session undecryptable on this instance', message: 'session_expired' });
 }
 function notConfigured(res) {
   return res.status(400).json({ success: false, code: 'api_not_configured', message: 'TELEGRAM_API_ID va TELEGRAM_API_HASH serverda sozlanmagan' });
@@ -43,7 +58,7 @@ function notConfigured(res) {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-diag-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, ...c.diag });
+  res.json({ success: true, version: 'tg-diag2-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -56,17 +71,17 @@ router.post('/phone', authAdminCustomer, async (req, res) => {
     const r = await tg.sendCode(phone);
     await saveKey(req.userId, 'ownerTelegramPending', {
       stage: 'code', phone, phoneCodeHash: r.phoneCodeHash,
-      sessionEnc: encrypt(r.session), attempts: 0,
+      sessionEnc: tg.encryptSession(r.session), attempts: 0,
       expiresAt: new Date(Date.now() + 10 * 60e3).toISOString(),
     });
     res.json({ success: true, stage: 'code', isCodeViaApp: r.isCodeViaApp, phone: maskPhone(phone) });
-  } catch (e) { if (e.code === 'api_not_configured') return notConfigured(res); fail(res, e); }
+  } catch (e) { if (e.code === 'api_not_configured') return notConfigured(res); fail(res, e, 'phone'); }
 });
 
 async function finishLink(req, res, session, account) {
   const linkedAt = new Date().toISOString();
   const { s } = await getAdmin(req.userId);
-  s.ownerTelegramMtproto = { sessionEnc: encrypt(session), ...account, linkedAt };
+  s.ownerTelegramMtproto = { sessionEnc: tg.encryptSession(session), ...account, linkedAt };
   s.ownerTelegram = { telegramId: account.telegramId, username: account.username, firstName: account.firstName, lastName: account.lastName, linkedAt };
   delete s.ownerTelegramPending; delete s.ownerTelegramLink;
   await save(req.userId, s);
@@ -84,21 +99,30 @@ router.post('/code', authAdminCustomer, async (req, res) => {
     const code = String((req.body && req.body.code) || '').replace(/\D/g, '');
     if (!/^\d{5,6}$/.test(code)) return res.status(400).json({ success: false, code: 'code_invalid', message: 'code_invalid' });
     const { s } = await getAdmin(req.userId); const p = pendingOf(s, 'code');
-    if (!p) return res.status(400).json({ success: false, code: 'code_expired', message: 'code_expired' });
+    if (!p) {
+      // Idempotent retry: a previous attempt may have succeeded while its
+      // response was lost (LB instance down) — report the real state.
+      if (s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc) return res.json({ success: true, linked: true, method: 'mtproto' });
+      const pp = pendingOf(s, 'password');
+      if (pp) return res.json({ success: true, stage: 'password', passwordNeeded: true });
+      return res.status(400).json({ success: false, code: 'code_expired', message: 'code_expired' });
+    }
+    const sess = decSession(p.sessionEnc);
+    if (!sess) { await saveKey(req.userId, 'ownerTelegramPending', null); return sessionLost(res); }
     if ((p.attempts || 0) >= 5) { await saveKey(req.userId, 'ownerTelegramPending', null); return res.status(429).json({ success: false, code: 'too_many_attempts', message: 'too_many_attempts' }); }
     let r;
     try {
-      r = await tg.signInWithCode({ session: decrypt(p.sessionEnc), phone: p.phone, phoneCodeHash: p.phoneCodeHash, code });
+      r = await tg.signInWithCode({ session: sess, phone: p.phone, phoneCodeHash: p.phoneCodeHash, code });
     } catch (e) {
       p.attempts = (p.attempts || 0) + 1; await saveKey(req.userId, 'ownerTelegramPending', p);
-      return fail(res, e);
+      return fail(res, e, 'code');
     }
     if (r.passwordNeeded) {
-      await saveKey(req.userId, 'ownerTelegramPending', { ...p, stage: 'password', sessionEnc: encrypt(r.session), attempts: 0, expiresAt: new Date(Date.now() + 10 * 60e3).toISOString() });
+      await saveKey(req.userId, 'ownerTelegramPending', { ...p, stage: 'password', sessionEnc: tg.encryptSession(r.session), attempts: 0, expiresAt: new Date(Date.now() + 10 * 60e3).toISOString() });
       return res.json({ success: true, stage: 'password', passwordNeeded: true });
     }
     await finishLink(req, res, r.session, r.account);
-  } catch (e) { fail(res, e); }
+  } catch (e) { fail(res, e, 'code'); }
 });
 // Step 3 (only if 2FA enabled): cloud password.
 router.post('/password', authAdminCustomer, async (req, res) => {
@@ -107,24 +131,29 @@ router.post('/password', authAdminCustomer, async (req, res) => {
     const password = String((req.body && req.body.password) || '');
     if (!password) return res.status(400).json({ success: false, code: 'password_invalid', message: 'password_invalid' });
     const { s } = await getAdmin(req.userId); const p = pendingOf(s, 'password');
-    if (!p) return res.status(400).json({ success: false, code: 'code_expired', message: 'code_expired' });
+    if (!p) {
+      if (s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc) return res.json({ success: true, linked: true, method: 'mtproto' });
+      return res.status(400).json({ success: false, code: 'code_expired', message: 'code_expired' });
+    }
+    const sess = decSession(p.sessionEnc);
+    if (!sess) { await saveKey(req.userId, 'ownerTelegramPending', null); return sessionLost(res); }
     if ((p.attempts || 0) >= 5) { await saveKey(req.userId, 'ownerTelegramPending', null); return res.status(429).json({ success: false, code: 'too_many_attempts', message: 'too_many_attempts' }); }
     let r;
     try {
-      r = await tg.signInWithPassword({ session: decrypt(p.sessionEnc), phone: p.phone, password });
+      r = await tg.signInWithPassword({ session: sess, phone: p.phone, password });
     } catch (e) {
       p.attempts = (p.attempts || 0) + 1; await saveKey(req.userId, 'ownerTelegramPending', p);
-      return fail(res, e);
+      return fail(res, e, 'password');
     }
     await finishLink(req, res, r.session, r.account);
-  } catch (e) { fail(res, e); }
+  } catch (e) { fail(res, e, 'password'); }
 });
 
 router.delete('/', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getAdmin(req.userId);
     const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
-    if (enc && tg.apiConfig().configured) { try { await tg.logOut(decrypt(enc)); } catch (_) {} }
+    if (enc && tg.apiConfig().configured) { try { await tg.logOut(decSession(enc)); } catch (_) {} }
     delete s.ownerTelegram; delete s.ownerTelegramLink; delete s.ownerTelegramMtproto; delete s.ownerTelegramPending;
     await save(req.userId, s); res.json({ success: true, linked: false });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }

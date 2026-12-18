@@ -62,7 +62,10 @@ function mapError(e) {
   if (/PASSWORD_HASH_INVALID/.test(m)) return { code: 'password_invalid', message: m };
   if (/API_ID_INVALID|API_HASH_INVALID|API_ID_PUBLISHED_FLOOD/.test(m)) return { code: 'api_invalid', message: m };
   if (/PHONE_NUMBER_FLOOD|PHONE_PASSWORD_FLOOD|SEND_CODE_UNAVAILABLE/.test(m)) return { code: 'flood_wait', message: m };
-  if (/AUTH_RESTART|TIMEOUT|NETWORK|CONNECTION|ECONNRESET|ETIMEDOUT/i.test(m)) return { code: 'telegram_error', message: m };
+  if (/PHONE_CODE_EMPTY/.test(m)) return { code: 'code_invalid', message: m };
+  if (/SESSION_EXPIRED|AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|USER_DEACTIVATED/.test(m)) return { code: 'session_expired', message: m };
+  if (/SIGN_IN_FAILED|AUTH_RESTART/.test(m)) return { code: 'session_expired', message: m };
+  if (/TIMEOUT|NETWORK|CONNECTION|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND/i.test(m)) return { code: 'telegram_unavailable', message: m };
   return { code: 'telegram_error', message: m || 'Telegram error' };
 }
 function makeClient(sessionString) {
@@ -129,4 +132,30 @@ async function logOut(session) {
     });
   } catch (_) { /* local unlink proceeds regardless */ }
 }
-module.exports = { apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf };
+// Pending/linked MTProto session encryption. Key derived from the Telegram
+// API credentials, which are identical on Render and Abasthan — unlike
+// TOKEN_ENCRYPTION_KEY, which may differ per host and made a pending session
+// created on one LB instance undecryptable on the other.
+const crypto = require('crypto');
+function sessionKey() { const { apiId, apiHash } = apiConfig(); return crypto.createHash('sha256').update('clude-tg-session:' + apiId + ':' + apiHash).digest(); }
+function encryptSession(text) {
+  if (!text) return text;
+  const iv = crypto.randomBytes(16);
+  const c = crypto.createCipheriv('aes-256-gcm', sessionKey(), iv);
+  const enc = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return 'tg2:' + iv.toString('hex') + ':' + c.getAuthTag().toString('hex') + ':' + enc.toString('hex');
+}
+function decryptSession(text) {
+  if (!text || typeof text !== 'string' || !text.startsWith('tg2:')) return null;
+  try {
+    const [, ivHex, tagHex, encHex] = text.split(':');
+    const d = crypto.createDecipheriv('aes-256-gcm', sessionKey(), Buffer.from(ivHex, 'hex'));
+    d.setAuthTag(Buffer.from(tagHex, 'hex'));
+    return Buffer.concat([d.update(Buffer.from(encHex, 'hex')), d.final()]).toString('utf8');
+  } catch (_) { return null; }
+}
+function keyFingerprint() {
+  const k = process.env.TOKEN_ENCRYPTION_KEY || '';
+  return k ? crypto.createHash('sha256').update(k).digest('hex').slice(0, 8) : null;
+}
+module.exports = { apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint };
