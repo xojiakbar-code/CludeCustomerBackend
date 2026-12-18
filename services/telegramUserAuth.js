@@ -6,9 +6,20 @@ function cleanEnv(v) {
   // spaces or zero-width chars — strip them before parsing.
   return String(v == null ? '' : v).replace(/[​-‍﻿]/g, '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 }
+function envByNormalizedName(env, names) {
+  // Dashboard env names sometimes gain spaces/case differences; match by
+  // normalized key (TELEGRAM_API_ID == "telegram api id" == TelegramApiId).
+  for (const k of Object.keys(env || {})) {
+    const norm = k.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (names.includes(norm) && cleanEnv(env[k])) return { key: k, value: cleanEnv(env[k]) };
+  }
+  return { key: null, value: '' };
+}
 function apiConfig(env = process.env) {
-  let idRaw = cleanEnv(env.TELEGRAM_API_ID || env.TELEGRAM_APIID || env.TG_API_ID || '');
-  let hashRaw = cleanEnv(env.TELEGRAM_API_HASH || env.TELEGRAM_APIHASH || env.TG_API_HASH || '');
+  const idEnv = envByNormalizedName(env, ['TELEGRAMAPIID', 'TGAPIID', 'APIID']);
+  const hashEnv = envByNormalizedName(env, ['TELEGRAMAPIHASH', 'TGAPIHASH', 'APIHASH']);
+  let idRaw = idEnv.value;
+  let hashRaw = hashEnv.value;
   // Values swapped in the dashboard: id holds the 32-hex hash and vice versa.
   if (/^[a-f0-9]{32}$/i.test(idRaw.replace(/\s/g, '')) && /^\d+$/.test(hashRaw.replace(/\s/g, ''))) {
     const t = idRaw; idRaw = hashRaw; hashRaw = t;
@@ -17,7 +28,16 @@ function apiConfig(env = process.env) {
   const apiId = idDigits ? Number(idDigits) : 0;
   const hashMatch = hashRaw.replace(/\s/g, '').match(/[a-f0-9]{32}/i);
   const apiHash = hashMatch ? hashMatch[0].toLowerCase() : '';
-  return { apiId, apiHash, configured: Number.isInteger(apiId) && apiId > 0 && apiHash.length === 32 };
+  return {
+    apiId, apiHash,
+    configured: Number.isInteger(apiId) && apiId > 0 && apiHash.length === 32,
+    diag: {
+      idKey: idEnv.key, hashKey: hashEnv.key,
+      idPresent: !!idRaw, hashPresent: !!hashRaw,
+      idDigits: idDigits.length, hashHexLen: apiHash.length,
+      hashRawLen: hashRaw.length,
+    },
+  };
 }
 function normalizePhone(raw, countryCode) {
   let p = String(raw || '').trim().replace(/[\s()-]/g, '');

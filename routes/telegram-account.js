@@ -39,6 +39,12 @@ function fail(res, e) {
 function notConfigured(res) {
   return res.status(400).json({ success: false, code: 'api_not_configured', message: 'TELEGRAM_API_ID va TELEGRAM_API_HASH serverda sozlanmagan' });
 }
+// Public diagnostic (no secrets): lets us verify each backend instance
+// (Render / Abasthan / LB) actually sees the Telegram API env vars.
+router.get('/diag', (req, res) => {
+  const c = tg.apiConfig();
+  res.json({ success: true, version: 'tg-diag-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, ...c.diag });
+});
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
 // Step 1: phone -> Telegram sends login code to the user's Telegram app/SMS.
