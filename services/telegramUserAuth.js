@@ -76,6 +76,7 @@ function makeClient(sessionString) {
   const client = new TelegramClient(new StringSession(sessionString || ''), apiId, apiHash, {
     connectionRetries: 3, retryDelay: 1000, requestRetries: 2,
     deviceModel: 'CludeCRM', systemVersion: 'CludeCRM Web', appVersion: '1.0',
+    langCode: 'en', systemLangCode: 'en', useWSS: false, testServers: false,
   });
   client.setLogLevel('none');
   return { client, apiId, apiHash };
@@ -154,8 +155,9 @@ function decryptSession(text) {
     return Buffer.concat([d.update(Buffer.from(encHex, 'hex')), d.final()]).toString('utf8');
   } catch (_) { return null; }
 }
+function hashFingerprint() { const { apiHash } = apiConfig(); return apiHash ? crypto.createHash('sha256').update(apiHash).digest('hex').slice(0, 12) : null; }
 function keyFingerprint() {
   const k = process.env.TOKEN_ENCRYPTION_KEY || '';
   return k ? crypto.createHash('sha256').update(k).digest('hex').slice(0, 8) : null;
 }
-module.exports = { apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint };
+module.exports = { apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint, hashFingerprint };
