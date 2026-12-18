@@ -9,6 +9,7 @@ const { supabase } = require('../config/supabase'); const { authAdminCustomer } 
 const { decryptToken } = require('../utils/tokenHelpers'); const telegramBot = require('../telegram-bot');
 const { encrypt, decrypt } = require('../config/crypto');
 const tg = require('../services/telegramUserAuth');
+const tgPrimary = require('../utils/telegramPrimary');
 const pick = (o, ...n) => { for (const k of n) if (o && o[k] != null) return o[k]; };
 async function getAdmin(id) { const { data } = await supabase.from('admincustomers').select('*').eq('id', String(id)).maybeSingle(); let s = pick(data, 'telegramsettings', 'telegramSettings') || {}; if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } } return { admin: data, s }; }
 async function save(id, s) { const { error } = await supabase.from('admincustomers').update({ telegramsettings: s, updatedat: new Date().toISOString() }).eq('id', String(id)); if (error) throw error; }
@@ -57,11 +58,44 @@ function sessionLost(res) {
 function notConfigured(res) {
   return res.status(400).json({ success: false, code: 'api_not_configured', message: 'TELEGRAM_API_ID va TELEGRAM_API_HASH serverda sozlanmagan' });
 }
+// Single-host pin (AUTH_KEY_DUPLICATED fix): only the primary instance
+// (Render) may open the MTProto session. Any other instance (Abasthan,
+// reached via the LB) proxies the whole request to Render instead of
+// connecting to Telegram with the same auth key from a second IP.
+router.use(async (req, res, next) => {
+  if (req.path === '/diag') return next();
+  if (tgPrimary.isPrimaryRequest(req)) return next();
+  if (req.headers['x-tg-proxied']) {
+    return res.status(503).json({ success: false, code: 'server_unavailable', message: 'server_unavailable' });
+  }
+  try {
+    const url = tgPrimary.primaryUrl() + '/api/telegram-account' + req.url;
+    const headers = { 'x-tg-proxied': '1' };
+    if (req.headers.authorization) headers.authorization = req.headers.authorization;
+    if (req.headers['content-type']) headers['content-type'] = req.headers['content-type'];
+    if (req.headers.range) headers.range = req.headers.range;
+    const hasBody = !['GET', 'HEAD'].includes(req.method) && req.body && Object.keys(req.body).length;
+    const r = await fetch(url, {
+      method: req.method, headers,
+      body: hasBody ? JSON.stringify(req.body) : undefined,
+      signal: AbortSignal.timeout(55000),
+    });
+    const buf = Buffer.from(await r.arrayBuffer());
+    res.status(r.status);
+    const ct = r.headers.get('content-type'); if (ct) res.set('Content-Type', ct);
+    const cr = r.headers.get('content-range'); if (cr) res.set('Content-Range', cr);
+    res.set('X-Tg-Proxied', '1');
+    return res.end(buf);
+  } catch (e) {
+    console.error('[telegram-account] proxy to primary failed', e && e.message);
+    return res.status(503).json({ success: false, code: 'server_unavailable', message: 'server_unavailable' });
+  }
+});
 // Public diagnostic (no secrets): lets us verify each backend instance
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-media2-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
+  res.json({ success: true, version: 'tg-single1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 

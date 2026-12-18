@@ -20,7 +20,8 @@ test('telegram-account router loads and defines each route once', () => {
   const firstRoute = src.search(/^router\.(get|post|put|delete|use)\(/m);
   assert.ok(routerDecl >= 0 && firstRoute > routerDecl, 'route defined before router declaration');
   for (const route of ["'/media/:token'", "'/chats'", "'/diag'", "'/phone'", "'/code'"]) {
-    assert.equal(src.split(route).length - 1, 1, route + ' must be defined exactly once');
+    const defs = (src.match(new RegExp('router\\.(?:get|post|put|delete)\\(' + route.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []).length;
+    assert.equal(defs, 1, route + ' must be defined exactly once');
   }
 });
 

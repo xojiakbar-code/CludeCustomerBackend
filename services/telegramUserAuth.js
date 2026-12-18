@@ -66,6 +66,7 @@ function mapError(e) {
   if (/PEER_INVALID|PEER_ID_INVALID|CHAT_ID_INVALID|CHANNEL_INVALID|USER_ID_INVALID/.test(m)) return { code: 'peer_invalid', message: m };
   if (/CHAT_WRITE_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_ADMIN_REQUIRED/.test(m)) return { code: 'chat_write_forbidden', message: m };
   if (/MESSAGE_TOO_LONG/.test(m)) return { code: 'message_too_long', message: m };
+  if (/AUTH_KEY_DUPLICATED/.test(m)) return { code: 'auth_key_duplicated', message: m };
   if (/SESSION_EXPIRED|AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|USER_DEACTIVATED/.test(m)) return { code: 'session_expired', message: m };
   if (/SIGN_IN_FAILED|AUTH_RESTART/.test(m)) return { code: 'session_expired', message: m };
   if (/TIMEOUT|NETWORK|CONNECTION|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND/i.test(m)) return { code: 'telegram_unavailable', message: m };
@@ -93,7 +94,7 @@ async function withClient(sessionString, fn) {
 // avatar/photo (50+ parallel) flooded Telegram and timed out. One warm
 // client per session, idle-disconnected after 2 min.
 const clientPool = new Map();
-async function withPooledClient(sessionString, fn) {
+async function withPooledClient(sessionString, fn, retried) {
   const key = require('crypto').createHash('sha256').update(String(sessionString)).digest('hex');
   let entry = clientPool.get(key);
   if (!entry) {
@@ -108,9 +109,17 @@ async function withPooledClient(sessionString, fn) {
     await entry.ready;
     return await fn(entry.client, entry.apiId, entry.apiHash);
   } catch (e) {
-    if (/CONNECTION|NETWORK|TIMEOUT|AUTH_KEY/i.test(String(e && e.message || e))) {
+    const msg = String((e && (e.errorMessage || e.message)) || e || '');
+    if (/CONNECTION|NETWORK|TIMEOUT|AUTH_KEY/i.test(msg)) {
       clientPool.delete(key);
       try { await entry.client.disconnect(); } catch (_) {}
+    }
+    // AUTH_KEY_DUPLICATED: a stale client on the other host may still be
+    // holding the key (pre single-host-pin). Drop ours, wait for theirs
+    // to idle out, retry once with a fresh connection.
+    if (!retried && /AUTH_KEY_DUPLICATED/.test(msg)) {
+      await new Promise((r) => setTimeout(r, 3000));
+      return withPooledClient(sessionString, fn, true);
     }
     throw e;
   } finally {
