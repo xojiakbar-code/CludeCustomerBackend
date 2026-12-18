@@ -203,6 +203,9 @@ const TOOLS = [
   { name: 'list_debtors', icon: 'triangle-alert', label: 'Qarzdorlarni tekshiryapman', source: 'Qarzlar', description: 'Qarzdorlar ro\'yxati summa va muddat bilan.', schema: S({}) },
   { name: 'attendance_by_date', icon: 'calendar-check', label: 'Davomatni tekshiryapman', source: 'Davomat', description: 'Sana bo\'yicha davomat (default bugun).', schema: S({ date: str('YYYY-MM-DD') }) },
   { name: 'list_notifications', icon: 'bell', label: 'Bildirishnomalarni tekshiryapman', source: 'Bildirishnomalar', description: 'Oxirgi bildirishnomalar.', schema: S({ limit: num('Soni') }) },
+  { name: 'poof_list_chats', icon: 'messages-square', label: 'Poof chatlarini ochayapman', source: 'Poof', description: "Poof (bog'langan akkaunt) chatlar ro'yxati: nom, tur, o'qilmagan, oxirgi xabar. query bilan qidirish mumkin.", schema: S({ query: str('Chat nomi bo\'yicha qidiruv'), limit: num('Soni (default 30)') }) },
+  { name: 'poof_read_messages', icon: 'message-circle', label: 'Poof xabarlarini o\'qiyapman', source: 'Poof', description: "Poof chatidagi oxirgi xabarlarni o'qish. chat = aniq chat nomi yoki @username (avval poof_list_chats bilan aniqla).", schema: S({ chat: str('Chat nomi yoki @username'), limit: num('Xabarlar soni (default 20)') }, ['chat']) },
+  { name: 'poof_send_message', icon: 'send', write: true, confirmAlways: true, label: 'Poofga xabar yuborayapman', source: 'Poof', description: "Poof chatiga xabar YUBORISH (tasdiq kartasi chiqadi). chat = aniq chat nomi/@username, text = xabar matni. Avval chat aniq ekanini poof_list_chats bilan tekshir.", schema: S({ chat: str('Chat nomi yoki @username'), text: str('Xabar matni') }, ['chat', 'text']) },
   { name: 'group_fill', icon: 'users', label: 'Guruhlar to\'lishini tekshiryapman', source: 'Guruhlar', description: 'Har guruhda nechta o\'quvchi.', schema: S({}) },
   { name: 'chart_data', icon: 'chart-column', label: 'Grafik ma\'lumotini hisoblayapman', source: 'Hisobotlar', description: "Tayyor grafik agregati: to'lov usuli, oylik moliya, guruh, davomat. Natijani make_chartga aynan ber.", schema: S({ kind: { type: 'string', enum: ['payment_methods', 'monthly_finance', 'group_fill', 'attendance_rate'] }, period: { type: 'string', enum: ['today', 'week', 'month', 'all', 'custom'] }, months: num('Oylar soni (default 6)'), from: str('YYYY-MM-DD'), to: str('YYYY-MM-DD') }) },
   // WRITE — tasdiqlash kerak
@@ -324,6 +327,7 @@ function normalizeToolArgs(name, args) {
   if (name === 'add_payment' || name === 'edit_payment') { alias('method', 'paymentMethod', 'paymentmethod', 'newMethod', 'usul', 'tolovUsuli', 'yangiUsul'); a.method = normalizeMethodValue(a.method); if (a.oldMethod) a.oldMethod = normalizeMethodValue(a.oldMethod); }
   if (name === 'add_payment' && !a.type) a.type = a.personIdOrName ? 'student_fee' : 'other_income';
   if (name === 'edit_payment') alias('paymentId', 'payment_id', 'tolovId');
+  if (name.startsWith('poof_')) { alias('chat', 'chatName', 'peer', 'name', 'title', 'username', 'kimga'); if (name === 'poof_send_message') alias('text', 'message', 'matn', 'xabar'); }
   if (name === 'add_staff') { if (!a.position) a.position = 'Xodim'; if (a.salary === undefined) a.salary = 0; }
   if (name === 'add_notification') { if (!a.title) a.title = 'Bildirishnoma'; if (!a.message) a.message = a.title; }
   if (name === 'chart_data') {
@@ -337,6 +341,7 @@ function normalizeToolArgs(name, args) {
 }
 function describeAction(name, rawArgs = {}) {
   const a = normalizeToolArgs(name, rawArgs);
+  if (name === 'poof_send_message') return `Poof: "${a.chat || '?'}" chatiga xabar yuborish: "${String(a.text || '').slice(0, 200)}"`;
   const amt = a.amount || a.monthlyPayment || a.salary;
   const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
   return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${name === 'add_payment' && a.method ? ' — ' + (METHOD_LABELS[a.method] || a.method) : ''}${name === 'edit_payment' && a.method ? ' — usul: ' + (a.oldMethod ? (METHOD_LABELS[a.oldMethod] || a.oldMethod) + ' → ' : '') + (METHOD_LABELS[a.method] || a.method) : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
@@ -501,6 +506,11 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
       } else throw new Error('Noma\'lum grafik turi: ' + a.kind);
       const points = data.labels.length;
       return { data, summary: points ? `Grafik ma'lumoti tayyor: ${data.title} (${points} ta nuqta)` : `Grafik uchun ma'lumot yo'q: ${data.title}` };
+    }
+    case 'poof_list_chats': case 'poof_read_messages': case 'poof_send_message': {
+      const poof = require('./poofChats');
+      const action = { poof_list_chats: 'list', poof_read_messages: 'read', poof_send_message: 'send' }[name];
+      return poof.run(userId, action, a);
     }
     // ── WRITE ──
     case 'add_student': {

@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'search22-crm-routing-20261217',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'poof-luna1-20261218',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -267,6 +267,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
+- Poof (bog'langan akkaunt chatlari): chatlar/xabarlar so'ralsa poof_list_chats / poof_read_messages ishlat, xabar yuborish so'ralsa poof_send_message chaqir (tasdiq kartasi o'zi chiqadi, o'zing tasdiq so'rama). Chat nomi aniq bo'lmasa avval poof_list_chats bilan aniqla, bir nechta mos kelsa foydalanuvchidan so'ra — taxmin qilib xabar yuborma. Poof bog'lanmagan bo'lsa xato matnidagi ko'rsatmani ayt.
 - Foydalanuvchi uzun kod qo'ysa u fayl bo'lib keladi ([Qo'yilgan fayl: App.jsx ...] + kod bloki): fayl mazmunini o'qib, savolga o'sha kod bo'yicha javob ber, xato bo'lsa tuzatilgan variantini to'liq yoz. Kod uchun web_search kerak emas.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM grafigi (to'lov usullari ulushi, oylik daromad/zarar, guruhlar to'lishi, davomat foizi) bo'lsa chart_data chaqir va qaytgan type/title/labels/series/unitni make_chartga AYNAN ber — ro'yxatni o'zing hisoblama, CRM raqamini to'qima. Boshqa CRM hisoboti bo'lsa o'qish vositasidan haqiqiy raqam ol. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
@@ -286,7 +287,7 @@ function compactSchema(sch) {
 const compactTool = t => ({ ...t, description: String(t.description || '').slice(0, 90), schema: compactSchema(t.schema) });
 const SEARCH_TOOLS = ['search_students', 'search_teachers', 'search_staff', 'search_groups', 'search_subjects'];
 const READ_TOOLS = ['dashboard_summary', ...SEARCH_TOOLS, 'get_profile', 'list_payments', 'reports_summary', 'list_debtors', 'attendance_by_date', 'list_notifications', 'group_fill'];
-const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'edit_payment', 'mark_attendance', 'add_notification', 'delete_record'];
+const WRITE_TOOLS = ['add_student', 'add_teacher', 'add_staff', 'add_group', 'add_subject', 'edit_record', 'add_payment', 'edit_payment', 'mark_attendance', 'add_notification', 'delete_record', 'poof_send_message'];
 // Kod/uzun javob so'ralganini aniqlash — chiqish limiti oshiriladi, kod kesilmaydi
 // Qo'yilgan fayl bloklari routing tahlilidan chiqariladi (kod ichidagi so'zlar
 // "yangi mijoz qo'sh" kabi yozish/qidiruv niyati deb adashmasin)
@@ -384,7 +385,12 @@ function selectTools(messages) {
   const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
   const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars|должник|отч[её]т|доход|расход|прибыл|посещаем|оплат|список|ученик|учител|сотрудник|групп|предмет|уведомлен|debtors?|reports?|income|expenses?|profit|attendance|payments?|students?|teachers?|staff|groups?|subjects?|notifications?/.test(t);
   let names;
-  if (isCrmListText(t)) { const e = crmEntityOf(t); names = ['dashboard_summary', e.tool]; }
+  const poof = /poof|telegram|chatlarim|chatlar|chatdagi|chatda|chatga|chatni|yozishmalar|переписк|чаты|чат[аеу]|chats?\b/.test(t) && !/guruh.*bot|bot.*guruh|davomat bot/.test(t);
+  if (poof) {
+    names = ['poof_list_chats', 'poof_read_messages'];
+    if (/yubor|jo'nat|yozib|yozgin|yozib qo'y|send|напиши|отправ/.test(t)) names.push('poof_send_message');
+  }
+  else if (isCrmListText(t)) { const e = crmEntityOf(t); names = ['dashboard_summary', e.tool]; }
   else   if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
     // Oddiy grafikda plan yo'q. Tayyor agregat bor mavzuda faqat chart_data+make_chart:
     // bitta data raund, model ro'yxatni hisoblamaydi (Groq limiti tejash).
@@ -1233,7 +1239,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: e.message } });
         }
       }
-      if (writes.length && opts.autoApprove && !writes.some(c => toolByName[c.name]?.danger)) {
+      if (writes.length && opts.autoApprove && !writes.some(c => toolByName[c.name]?.danger || toolByName[c.name]?.confirmAlways)) {
         // Bitta tasdiqdan keyin shu turndagi qolgan yozishlar qayta so'ralmaydi
         for (const call of writes) {
           const tool = toolByName[call.name]; const t0 = Date.now();
