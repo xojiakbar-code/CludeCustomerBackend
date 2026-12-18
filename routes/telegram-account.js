@@ -61,7 +61,7 @@ function notConfigured(res) {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-media1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
+  res.json({ success: true, version: 'tg-media2-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -209,21 +209,28 @@ router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
   } catch (e) { fail(res, e, 'send'); }
 });
 
+const mediaSessCache = new Map();
 // Media/avatar proxy: signed expiring token (img/video tags send no auth header).
 router.get('/media/:token', async (req, res) => {
   try {
     const data = tg.mediaFromToken(req.params.token);
     if (!data) return res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' });
-    const { s } = await getAdmin(data.uid);
-    const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
-    if (!enc) return res.status(404).json({ success: false, code: 'not_linked', message: 'not_linked' });
-    const sess = decSession(enc);
-    if (!sess) return res.status(404).json({ success: false, code: 'session_expired', message: 'session_expired' });
-    const r = await tg.downloadMedia(sess, data);
-    if (r.session) await persistSession({ userId: data.uid }, s, sess, r.session);
+    // Session lookup cached 60s: DB hit + write per avatar/photo was the bottleneck.
+    let sess = mediaSessCache.get(data.uid);
+    if (!sess || sess.exp < Date.now()) {
+      const { s } = await getAdmin(data.uid);
+      const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
+      if (!enc) return res.status(404).json({ success: false, code: 'not_linked', message: 'not_linked' });
+      const dec = decSession(enc);
+      if (!dec) return res.status(404).json({ success: false, code: 'session_expired', message: 'session_expired' });
+      sess = { sess: dec, exp: Date.now() + 60000 };
+      mediaSessCache.set(data.uid, sess);
+    }
+    const r = await tg.downloadMedia(sess.sess, data);
     const total = r.buf.length;
     res.set('Content-Type', r.mime || 'application/octet-stream');
-    res.set('Cache-Control', 'private, max-age=86400');
+    res.set('Cache-Control', 'private, max-age=604800, immutable');
+    const etag = '"' + total + '-' + (r.buf[0]||0) + (r.buf[total-1]||0) + '"'; res.set('ETag', etag); if (req.headers['if-none-match'] === etag) return res.status(304).end();
     res.set('Accept-Ranges', 'bytes');
     if (r.fileName) res.set('Content-Disposition', 'inline; filename="' + String(r.fileName).replace(/["\\]/g, '') + '"');
     const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);

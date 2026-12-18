@@ -89,6 +89,41 @@ async function withClient(sessionString, fn) {
   try { await client.connect(); return await fn(client, apiId, apiHash); }
   finally { try { await client.disconnect(); } catch (_) {} }
 }
+// Pooled client for linked-session reads/media: connecting MTProto per
+// avatar/photo (50+ parallel) flooded Telegram and timed out. One warm
+// client per session, idle-disconnected after 2 min.
+const clientPool = new Map();
+async function withPooledClient(sessionString, fn) {
+  const key = require('crypto').createHash('sha256').update(String(sessionString)).digest('hex');
+  let entry = clientPool.get(key);
+  if (!entry) {
+    const { client, apiId, apiHash } = makeClient(sessionString);
+    entry = { client, apiId, apiHash, ready: null, timer: null, refs: 0 };
+    entry.ready = client.connect().catch((e) => { clientPool.delete(key); throw e; });
+    clientPool.set(key, entry);
+  }
+  entry.refs++;
+  if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+  try {
+    await entry.ready;
+    return await fn(entry.client, entry.apiId, entry.apiHash);
+  } catch (e) {
+    if (/CONNECTION|NETWORK|TIMEOUT|AUTH_KEY/i.test(String(e && e.message || e))) {
+      clientPool.delete(key);
+      try { await entry.client.disconnect(); } catch (_) {}
+    }
+    throw e;
+  } finally {
+    entry.refs--;
+    if (entry.refs <= 0) {
+      entry.timer = setTimeout(async () => { clientPool.delete(key); try { await entry.client.disconnect(); } catch (_) {} }, 120000);
+      if (entry.timer.unref) entry.timer.unref();
+    }
+  }
+}
+function withTimeout(promise, ms, label) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => { const e = new Error('TIMEOUT ' + label); e.code = 'telegram_unavailable'; rej(e); }, ms))]);
+}
 async function sendCode(phone) {
   return withClient('', async (client, apiId, apiHash) => {
     const r = await client.sendCode({ apiId, apiHash }, phone);
@@ -281,7 +316,7 @@ function messageOf(m, uid, peer) {
   return out;
 }
 async function listDialogs(session, limit, uid) {
-  return withClient(session, async (client) => {
+  return withPooledClient(session, async (client) => {
     const me = await client.getMe().catch(() => null);
     const dialogs = await client.getDialogs({ limit: Math.min(Math.max(limit || 50, 1), 100) });
     const chats = [];
@@ -310,8 +345,8 @@ async function listDialogs(session, limit, uid) {
 async function getChatMessages(session, token, limit, uid) {
   const peer = peerFromToken(token);
   if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
-  return withClient(session, async (client) => {
-    const msgs = await client.getMessages(peer, { limit: Math.min(Math.max(limit || 50, 1), 100) });
+  return withPooledClient(session, async (client) => {
+    const msgs = await withTimeout(client.getMessages(peer, { limit: Math.min(Math.max(limit || 50, 1), 100) }), 25000, 'messages');
     const list = [...msgs].map(m => messageOf(m, uid, token)).filter(Boolean).reverse();
     // Resolve sender names for group chats (unique ids, best effort).
     const ids = [...new Set(list.filter(m => !m.out && m.senderId).map(m => m.senderId))].slice(0, 30);
@@ -322,14 +357,14 @@ async function getChatMessages(session, token, limit, uid) {
       }));
       for (const m of list) if (m.senderId && names[m.senderId]) m.senderName = names[m.senderId];
     }
-    try { await client.markAsRead(peer); } catch (_) {}
+    client.markAsRead(peer).catch(() => {});
     return { messages: list, session: client.session.save() };
   });
 }
 async function sendChatMessage(session, token, text, uid) {
   const peer = peerFromToken(token);
   if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
-  return withClient(session, async (client) => {
+  return withPooledClient(session, async (client) => {
     const sent = await client.sendMessage(peer, { message: String(text) });
     return { message: messageOf(sent, uid, token), session: client.session.save() };
   });
@@ -337,46 +372,77 @@ async function sendChatMessage(session, token, text, uid) {
 
 const mediaCache = new Map(); // key -> {buf, mime, at}; bounded below
 let mediaCacheBytes = 0;
+const mediaInflight = new Map(); // dedupe identical parallel requests
+let dlActive = 0; const dlQueue = [];
+function dlSlot() {
+  return new Promise((resolve) => {
+    const run = () => { dlActive++; resolve(() => { dlActive--; const n = dlQueue.shift(); if (n) n(); }); };
+    if (dlActive < 8) run(); else dlQueue.push(run);
+  });
+}
+function pickThumb(sizes, targetW) {
+  const list = (sizes || []).filter((x) => x && (x.w || x.type));
+  if (!list.length) return null;
+  const withW = list.filter((x) => x.w).sort((a, b) => a.w - b.w);
+  if (withW.length) return withW.find((x) => x.w >= targetW) || withW[withW.length - 1];
+  return list.find((x) => x.type === 'm') || list[0];
+}
 async function downloadMedia(session, data) {
   const peer = peerFromToken(data.peer);
   if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
   const key = data.variant + ':' + JSON.stringify(peer.toJSON ? peer.toJSON() : peer) + ':' + (data.msgId || '');
   const hit = mediaCache.get(key);
   if (hit) { hit.at = Date.now(); return { ...hit, session: null, cached: true }; }
-  return withClient(session, async (client) => {
-    let buf = null, mime = 'application/octet-stream', fileName = null;
-    if (data.variant === 'avatar') {
-      buf = await client.downloadProfilePhoto(peer, { isBig: false });
-      mime = 'image/jpeg';
-    } else {
-      const msgs = await client.getMessages(peer, { ids: [Number(data.msgId)] });
-      const m = msgs && msgs[0];
-      if (!m || !m.media) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
-      const kind = mediaKind(m);
-      const doc = m.media.document;
-      if (doc) { mime = doc.mimeType || mime; for (const a of doc.attributes || []) if (a.className === 'DocumentAttributeFilename') fileName = a.fileName; }
-      if (kind === 'photo' && !doc) mime = 'image/jpeg';
-      if (data.variant === 'thumb') {
-        // Largest thumbnail; photos: largest size. Fall back to full for small media.
-        buf = await client.downloadMedia(m, { thumb: 99 }).catch(() => null);
-        if (!buf && kind === 'photo') buf = await client.downloadMedia(m, {});
-        if (buf) mime = 'image/jpeg';
-      } else {
-        buf = await client.downloadMedia(m, {});
-      }
-    }
-    if (!buf || !buf.length) { const e = new Error('MEDIA_EMPTY'); e.code = 'peer_invalid'; throw e; }
-    buf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-    if (buf.length <= 25 * 1024 * 1024) {
-      mediaCache.set(key, { buf, mime, fileName, at: Date.now() });
-      mediaCacheBytes += buf.length;
-      while ((mediaCacheBytes > 120 * 1024 * 1024 || mediaCache.size > 300) && mediaCache.size) {
-        let oldestK = null, oldestAt = Infinity;
-        for (const [k, v] of mediaCache) if (v.at < oldestAt) { oldestAt = v.at; oldestK = k; }
-        mediaCacheBytes -= mediaCache.get(oldestK).buf.length; mediaCache.delete(oldestK);
-      }
-    }
-    return { buf, mime, fileName, session: client.session.save(), cached: false };
-  });
+  if (mediaInflight.has(key)) return mediaInflight.get(key);
+  const job = (async () => {
+    const release = await dlSlot();
+    try {
+      return await withPooledClient(session, async (client) => {
+        let buf = null, mime = 'application/octet-stream', fileName = null;
+        if (data.variant === 'avatar') {
+          buf = await withTimeout(client.downloadProfilePhoto(peer, { isBig: false }), 20000, 'avatar');
+          mime = 'image/jpeg';
+        } else {
+          const msgs = await withTimeout(client.getMessages(peer, { ids: [Number(data.msgId)] }), 20000, 'media-msg');
+          const m = msgs && msgs[0];
+          if (!m || !m.media) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
+          const kind = mediaKind(m);
+          const doc = m.media.document;
+          if (doc) { mime = doc.mimeType || mime; for (const a of doc.attributes || []) if (a.className === 'DocumentAttributeFilename') fileName = a.fileName; }
+          if (kind === 'photo' && !doc) mime = 'image/jpeg';
+          if (kind === 'voice') mime = 'audio/ogg';
+          if (data.variant === 'thumb') {
+            // Proper ~320px thumb (thumb:99 was out of range -> full download).
+            const sizes = (m.media.photo && m.media.photo.sizes) || (doc && doc.thumbs) || [];
+            const th = pickThumb(sizes, 320);
+            buf = th ? await withTimeout(client.downloadMedia(m, { thumb: th }), 20000, 'thumb').catch(() => null) : null;
+            if (!buf && kind === 'photo') { const th2 = pickThumb(sizes, 800); buf = th2 ? await client.downloadMedia(m, { thumb: th2 }).catch(() => null) : null; }
+            if (buf) mime = 'image/jpeg';
+          } else if (kind === 'photo' && !doc) {
+            const th = pickThumb(m.media.photo && m.media.photo.sizes, 1280);
+            buf = th ? await withTimeout(client.downloadMedia(m, { thumb: th }), 30000, 'photo') : await client.downloadMedia(m, {});
+            mime = 'image/jpeg';
+          } else {
+            buf = await withTimeout(client.downloadMedia(m, {}), 60000, 'media');
+          }
+        }
+        if (!buf || !buf.length) { const e = new Error('MEDIA_EMPTY'); e.code = 'peer_invalid'; throw e; }
+        buf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+        if (buf.length <= 25 * 1024 * 1024) {
+          const prev = mediaCache.get(key); if (prev) mediaCacheBytes -= prev.buf.length;
+          mediaCache.set(key, { buf, mime, fileName, at: Date.now() });
+          mediaCacheBytes += buf.length;
+          while ((mediaCacheBytes > 160 * 1024 * 1024 || mediaCache.size > 500) && mediaCache.size) {
+            let oldestK = null, oldestAt = Infinity;
+            for (const [k, v] of mediaCache) if (v.at < oldestAt) { oldestAt = v.at; oldestK = k; }
+            mediaCacheBytes -= mediaCache.get(oldestK).buf.length; mediaCache.delete(oldestK);
+          }
+        }
+        return { buf, mime, fileName, session: null, cached: false };
+      });
+    } finally { release(); mediaInflight.delete(key); }
+  })();
+  mediaInflight.set(key, job);
+  return job;
 }
 module.exports = { downloadMedia, mediaToken, mediaFromToken, listDialogs, getChatMessages, sendChatMessage, peerToken, peerFromToken,  apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint, hashFingerprint };
