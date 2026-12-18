@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'poof-luna2-readonly-20261218',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'poof-luna3-crm-noimg-20261218',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -261,6 +261,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - TAHRIRLASH vs QO'SHISH: "o'zgartir/tahrirla/almashtir" + to'lov/usul bo'lsa (masalan "to'lov usulini click ga o'zgartirib qo'y") — bu MAVJUD to'lovni edit_payment bilan o'zgartirish, add_payment bilan YANGI to'lov YARATMA. edit_paymentga yangi methodni ber, shaxs/summa aytilsa qo'sh; aytilmasa eng oxirgi to'lov olinadi.
 - Bir nechta yozish amali bo'lsa HAMMASINI bitta javobda parallel chaqir (masalan 5 o'quvchi = 5 ta add_student bitta javobda) — tasdiq bitta kartada bir marta so'raladi. Bittadan ketma-ket chaqirma.
 - CRM ma'lumotini faqat vositadan ol, raqam to'qima. Yetishmasa qidir, topilmasa so'ra.
+- CRM son savoliga (nechta/qancha/daromad/qarz) FAQAT raqamli qisqa javob ber — rasm, manba, karusel chiqarma, search_image/generate_image chaqirma.
 - URL/havolani HECH QACHON o'zing to'qima (masalan images.searchengine.com/...12345.jpg kabi namuna havola yozma). Rasm/grafik/fayl chatda karta bo'lib o'zi chiqadi — matnda havola yozma, faqat qisqa tasdiqla. Faqat web_search bergan manba havolalariga [1] [2] iqtibos qo'y.
 - Javob foydalanuvchi tilida (o'zbekcha), chiroyli markdown: kerak bo'lsa **sarlavha**, ro'yxat, jadval. Summa doim "300 000 so'm" ko'rinishida, emoji ishlatma. Ortiqcha uzun yozma.
 - generate_image promptini HAR DOIM batafsil INGLIZCHA yoz (o'zbekcha yozma): mavzu, sahna, uslub, yorug'lik aniq bo'lsin (masalan: 'modern education center classroom interior, students and teacher at desks, bookshelves, bright natural light, photorealistic, no text'). Foydalanuvchi yozuv so'ramasa rasmdagi matn/logotip yozuvini so'rama.
@@ -323,7 +324,7 @@ function isFactualText(t) {
 // CRM ichki savol: tizim ma'lumoti internetdan qidirilmaydi, CRM vositasi bilan o'qiladi
 function isCrmText(t) {
   const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
-  return /o'quvchi|o'qituvchi|xodim|guruh|fanlar|qarzdor|davomat|to'lov|tolov|hisobot|bildirishnoma|dashboard|markazimiz|tizimda|bazada|crm|ученик|учител|сотрудник|групп|должник|посещаем|оплат|отч[её]т|students?|teachers?|staff|groups?|subjects?|debtors?|attendance|payments?|reports?/.test(x);
+  return /o'quvchi|o'qituvchi|xodim|guruh|fanlar|fan\b|qarzdor|qarz|davomat|to'lov|tolov|hisobot|daromad|zarar|foyda|tushum|xarajat|maosh|bildirishnoma|dashboard|markazimiz|markazda|tizimda|bazada|crm|nechta[^?]*\b(bor|qoldi)\b|qancha[^?]*\b(bor|tushdi|qoldi|yig'ildi)\b|ученик|учител|сотрудник|групп|должник|посещаем|оплат|отч[её]т|students?|teachers?|staff|groups?|subjects?|debtors?|attendance|payments?|reports?/.test(x);
 }
 function crmEntityOf(t) {
   const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
@@ -337,7 +338,7 @@ function crmEntityOf(t) {
 function isCrmListText(t) {
   const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
   return !!crmEntityOf(x) && /nechta|necha|qancha|jadval|ro'yxat|royxat|ko'rsat|korsat|chiqar|ism|telefon|список|сколько|таблиц|покажи|how many|list|table|show/.test(x)
-    && !/qo'sh|qosh|yangi|o'chir|ochir|tahrir|o'zgartir|belgila|davomat|to'lov|tolov|grafik|diagramma|rasm/.test(x);
+    && !/qo'sh|qosh|yangi|o'chir|ochir|tahrir|o'zgartir|belgila|davomat|to'lov|tolov|grafik|diagramma/.test(x);
 }
 function crmTableAnswer(entity, rows, total) {
   const esc = v => String(v ?? '').replace(/\|/g, '/').trim() || '—';
@@ -469,6 +470,10 @@ function selectTools(messages) {
   else if (/\?/.test(t) && !wantsCode(messages)) names = ['web_search', 'fetch_page']; // noma'lum savol — qidiruv vositasi bilan
   else return []; // oddiy suhbat/salomlashish — vosita ham, reja ham, thinking ham yo'q
   const set = new Set(names);
+  // CRM savoli: rasm chiqmaydi, faqat raqam javob (aniq rasm generatsiya/qidiruv so'ralmasa)
+  if (isCrmText(t) && !/rasm.*(generatsiya|chiz|yarat|topib ber)|generatsiya.*rasm|generate.*image|search.*image/.test(t)) {
+    set.delete('search_image'); set.delete('generate_image');
+  }
   return TOOLS.filter(x => set.has(x.name)).map(compactTool);
 }
 // Tarixni qisqartirish: oldingi suhbatdan faqat oxirgi 2 almashuv (4 matn), joriy vazifa to'liq
@@ -1238,6 +1243,10 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         if (call.name === 'plan') {
           send({ type: 'plan', steps: normalizePlanSteps(call.args) });
           messages.push({ role: 'tool', toolCallId: call.id, name: 'plan', content: { ok: true } });
+          continue;
+        }
+        if (crmQ && (call.name === 'search_image' || call.name === 'generate_image') && !/rasm.*(generatsiya|chiz|yarat|topib ber)|generate.*image/.test(lt0)) {
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "CRM savolida rasm chiqmaydi. Faqat raqamli qisqa javob ber." } });
           continue;
         }
         if (call.name === 'poof_send_message' && !explicitPoofSendCall(lastUserText, call.args)) {

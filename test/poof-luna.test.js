@@ -73,3 +73,11 @@ test('send only with explicit recipient + exact text', () => {
   const names = ai.selectTools([{ role: 'user', content: 'Poofda Onamga xabar yubor' }]).map(x => x.name);
   assert.ok(!names.includes('poof_send_message'));
 });
+
+test('CRM question: no image tools, number only', () => {
+  for (const q of ["Hozir nechta o'quvchi bor?", "Shu oy daromad qancha?", "Qarzdorlar nechta?", "Nechta guruh bor rasmi bilan ko'rsat"]) {
+    const names = ai.selectTools([{ role: 'user', content: q }]).map(x => x.name);
+    assert.ok(!names.includes('search_image') && !names.includes('generate_image') && !names.includes('web_search'), q + ' -> ' + names);
+    assert.ok(ai.isCrmText(q), q);
+  }
+});
