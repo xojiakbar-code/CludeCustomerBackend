@@ -1,5 +1,36 @@
 // Telegram account linking: MTProto user auth (phone -> code -> 2FA) via GramJS.
 
+// Media/avatar proxy: signed expiring token (img/video tags send no auth header).
+router.get('/media/:token', async (req, res) => {
+  try {
+    const data = tg.mediaFromToken(req.params.token);
+    if (!data) return res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' });
+    const { s } = await getAdmin(data.uid);
+    const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
+    if (!enc) return res.status(404).json({ success: false, code: 'not_linked', message: 'not_linked' });
+    const sess = decSession(enc);
+    if (!sess) return res.status(404).json({ success: false, code: 'session_expired', message: 'session_expired' });
+    const r = await tg.downloadMedia(sess, data);
+    if (r.session) await persistSession({ userId: data.uid }, s, sess, r.session);
+    const total = r.buf.length;
+    res.set('Content-Type', r.mime || 'application/octet-stream');
+    res.set('Cache-Control', 'private, max-age=86400');
+    res.set('Accept-Ranges', 'bytes');
+    if (r.fileName) res.set('Content-Disposition', 'inline; filename="' + String(r.fileName).replace(/["\\]/g, '') + '"');
+    const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    if (range) {
+      let start = range[1] === '' ? Math.max(0, total - Number(range[2] || 0)) : Number(range[1]);
+      let end = range[1] === '' ? total - 1 : (range[2] === '' ? total - 1 : Math.min(Number(range[2]), total - 1));
+      if (start > end || start >= total) { res.set('Content-Range', 'bytes */' + total); return res.status(416).end(); }
+      res.status(206); res.set('Content-Range', 'bytes ' + start + '-' + end + '/' + total);
+      res.set('Content-Length', String(end - start + 1));
+      return res.end(r.buf.subarray(start, end + 1));
+    }
+    res.set('Content-Length', String(total));
+    return res.end(r.buf);
+  } catch (e) { console.error('[telegram-account] media', e && e.message); if (!res.headersSent) res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' }); }
+});
+
 // Legacy bot deep-link kept at /link-code. Sessions stored AES-256-GCM encrypted
 // in telegramsettings.ownerTelegramMtproto.sessionEnc; never returned to frontend.
 const ex = require('express'); const router = ex.Router(); const crypto = require('crypto');
@@ -59,7 +90,7 @@ function notConfigured(res) {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-chats1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
+  res.json({ success: true, version: 'tg-media1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -182,7 +213,7 @@ async function persistSession(req, s, oldSess, newSess) {
 router.get('/chats', authAdminCustomer, async (req, res) => {
   try {
     const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50);
+    const r = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50, req.userId);
     await persistSession(req, ctx.s, ctx.sess, r.session);
     res.json({ success: true, chats: r.chats });
   } catch (e) { fail(res, e, 'chats'); }
@@ -190,7 +221,7 @@ router.get('/chats', authAdminCustomer, async (req, res) => {
 router.get('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
   try {
     const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50);
+    const r = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50, req.userId);
     await persistSession(req, ctx.s, ctx.sess, r.session);
     res.json({ success: true, messages: r.messages });
   } catch (e) { fail(res, e, 'messages'); }
@@ -201,59 +232,44 @@ router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
     if (!text) return res.status(400).json({ success: false, code: 'message_empty', message: 'message_empty' });
     if (text.length > 4096) return res.status(400).json({ success: false, code: 'message_too_long', message: 'message_too_long' });
     const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.sendChatMessage(ctx.sess, req.params.peer, text);
+    const r = await tg.sendChatMessage(ctx.sess, req.params.peer, text, req.userId);
     await persistSession(req, ctx.s, ctx.sess, r.session);
     res.json({ success: true, message: r.message });
   } catch (e) { fail(res, e, 'send'); }
+});
+
+// Media/avatar proxy: signed expiring token (img/video tags send no auth header).
+router.get('/media/:token', async (req, res) => {
+  try {
+    const data = tg.mediaFromToken(req.params.token);
+    if (!data) return res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' });
+    const { s } = await getAdmin(data.uid);
+    const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
+    if (!enc) return res.status(404).json({ success: false, code: 'not_linked', message: 'not_linked' });
+    const sess = decSession(enc);
+    if (!sess) return res.status(404).json({ success: false, code: 'session_expired', message: 'session_expired' });
+    const r = await tg.downloadMedia(sess, data);
+    if (r.session) await persistSession({ userId: data.uid }, s, sess, r.session);
+    const total = r.buf.length;
+    res.set('Content-Type', r.mime || 'application/octet-stream');
+    res.set('Cache-Control', 'private, max-age=86400');
+    res.set('Accept-Ranges', 'bytes');
+    if (r.fileName) res.set('Content-Disposition', 'inline; filename="' + String(r.fileName).replace(/["\\]/g, '') + '"');
+    const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    if (range) {
+      let start = range[1] === '' ? Math.max(0, total - Number(range[2] || 0)) : Number(range[1]);
+      let end = range[1] === '' ? total - 1 : (range[2] === '' ? total - 1 : Math.min(Number(range[2]), total - 1));
+      if (start > end || start >= total) { res.set('Content-Range', 'bytes */' + total); return res.status(416).end(); }
+      res.status(206); res.set('Content-Range', 'bytes ' + start + '-' + end + '/' + total);
+      res.set('Content-Length', String(end - start + 1));
+      return res.end(r.buf.subarray(start, end + 1));
+    }
+    res.set('Content-Length', String(total));
+    return res.end(r.buf);
+  } catch (e) { console.error('[telegram-account] media', e && e.message); if (!res.headersSent) res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' }); }
 });
 
 // Legacy bot deep-link (kept; panel now uses phone/code above).
 router.post('/link-code', authAdminCustomer, async (req, res) => { try { const { admin, s } = await getAdmin(req.userId); if (!admin) return res.status(404).json({ success: false, message: 'Foydalanuvchi topilmadi' }); const token = s.botToken ? decryptToken(s.botToken) : null; if (!token) return res.status(400).json({ success: false, code: 'bot_not_configured', message: 'Asosiy Telegram bot hali ulanmagan' }); const code = crypto.randomBytes(18).toString('base64url'); s.ownerTelegramLink = { hash: crypto.createHash('sha256').update(code).digest('hex'), expiresAt: new Date(Date.now() + 10 * 60e3).toISOString() }; await save(req.userId, s); try { await telegramBot.setupWebhookForBot(token, 'https://cloud-api-lb.xojiakbarxasanboyev28.workers.dev'); } catch (e) {} const bot = s.botUsername || 'cludecrm_bot'; res.json({ success: true, deepLink: `https://t.me/${bot}?start=link_${code}`, expiresInSeconds: 600, botUsername: bot }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
-
-// ---- Chats via linked MTProto session ----
-async function linkedSession(req, res) {
-  if (!tg.apiConfig().configured) { notConfigured(res); return null; }
-  const { s } = await getAdmin(req.userId);
-  const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
-  if (!enc) { res.status(400).json({ success: false, code: 'not_linked', message: 'not_linked' }); return null; }
-  const sess = decSession(enc);
-  if (!sess) { res.status(400).json({ success: false, code: 'session_expired', message: 'session_expired' }); return null; }
-  return { s, sess };
-}
-async function persistSession(req, s, oldSess, newSess) {
-  // GramJS may rotate DC/auth data; keep the stored session current.
-  if (!newSess || newSess === oldSess) return;
-  try {
-    const cur = { ...(s.ownerTelegramMtproto || {}), sessionEnc: tg.encryptSession(newSess) };
-    await saveKey(req.userId, 'ownerTelegramMtproto', cur);
-  } catch (_) {}
-}
-router.get('/chats', authAdminCustomer, async (req, res) => {
-  try {
-    const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50);
-    await persistSession(req, ctx.s, ctx.sess, r.session);
-    res.json({ success: true, chats: r.chats });
-  } catch (e) { fail(res, e, 'chats'); }
-});
-router.get('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
-  try {
-    const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50);
-    await persistSession(req, ctx.s, ctx.sess, r.session);
-    res.json({ success: true, messages: r.messages });
-  } catch (e) { fail(res, e, 'messages'); }
-});
-router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
-  try {
-    const text = String((req.body && req.body.text) || '').trim();
-    if (!text) return res.status(400).json({ success: false, code: 'message_empty', message: 'message_empty' });
-    if (text.length > 4096) return res.status(400).json({ success: false, code: 'message_too_long', message: 'message_too_long' });
-    const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.sendChatMessage(ctx.sess, req.params.peer, text);
-    await persistSession(req, ctx.s, ctx.sess, r.session);
-    res.json({ success: true, message: r.message });
-  } catch (e) { fail(res, e, 'send'); }
-});
 
 module.exports = router;

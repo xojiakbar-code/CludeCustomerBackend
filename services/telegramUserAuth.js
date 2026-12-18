@@ -195,6 +195,26 @@ function peerFromToken(token) {
     return null;
   } catch (_) { return null; }
 }
+// Signed media tokens for <img>/<video> (no auth header possible there):
+// encrypted {uid, peer, msgId, variant, exp}; unguessable, expiring.
+function mediaToken(uid, peer, msgId, variant) {
+  const data = { uid: String(uid), peer, msgId: msgId || null, variant, exp: Date.now() + 7 * 864e5 };
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', sessionKey(), iv);
+  const enc = Buffer.concat([c.update(JSON.stringify(data), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64url');
+}
+function mediaFromToken(token) {
+  try {
+    const buf = Buffer.from(String(token || ''), 'base64url');
+    if (buf.length < 29) return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', sessionKey(), buf.subarray(0, 12));
+    d.setAuthTag(buf.subarray(12, 28));
+    const data = JSON.parse(Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8'));
+    if (!data.uid || !data.peer || !data.exp || data.exp < Date.now()) return null;
+    return data;
+  } catch (_) { return null; }
+}
 function entityTitle(e, dialog) {
   if (dialog && dialog.title) return dialog.title;
   if (dialog && dialog.name) return dialog.name;
@@ -225,18 +245,42 @@ function mediaKind(m) {
   }
   return 'media';
 }
-function messageOf(m) {
+function messageOf(m, uid, peer) {
   if (!m) return null;
   const text = typeof m.message === 'string' ? m.message : '';
-  return {
+  const kind = mediaKind(m);
+  const out = {
     id: m.id, date: m.date ? new Date(m.date * 1000).toISOString() : null,
-    text, out: !!m.out, media: mediaKind(m),
+    text, out: !!m.out, media: kind,
     service: !!m.action,
     senderId: m.senderId != null ? String(m.senderId) : null,
     views: m.views || null,
   };
+  if (kind && uid && peer && m.id) {
+    const info = { kind };
+    const doc = m.media && m.media.document;
+    if (doc) {
+      info.mime = doc.mimeType || null;
+      info.size = doc.size != null ? Number(doc.size) : null;
+      for (const a of doc.attributes || []) {
+        if (a.className === 'DocumentAttributeFilename') info.fileName = a.fileName;
+        if (a.className === 'DocumentAttributeVideo' || a.className === 'DocumentAttributeImageSize') { info.width = a.w || null; info.height = a.h || null; if (a.duration) info.duration = a.duration; }
+        if (a.className === 'DocumentAttributeAudio' && a.duration) info.duration = a.duration;
+        if (a.className === 'DocumentAttributeSticker') info.alt = a.alt || null;
+      }
+    }
+    const photo = m.media && m.media.photo;
+    if (photo && photo.sizes && photo.sizes.length) {
+      const sz = photo.sizes[photo.sizes.length - 1];
+      info.width = sz.w || null; info.height = sz.h || null; info.mime = 'image/jpeg';
+    }
+    info.thumbUrl = '/api/telegram-account/media/' + mediaToken(uid, peer, m.id, 'thumb');
+    info.url = '/api/telegram-account/media/' + mediaToken(uid, peer, m.id, 'full');
+    out.mediaInfo = info;
+  }
+  return out;
 }
-async function listDialogs(session, limit) {
+async function listDialogs(session, limit, uid) {
   return withClient(session, async (client) => {
     const me = await client.getMe().catch(() => null);
     const dialogs = await client.getDialogs({ limit: Math.min(Math.max(limit || 50, 1), 100) });
@@ -255,6 +299,7 @@ async function listDialogs(session, limit) {
         unread: dlg.unreadCount || 0,
         online: !!(e && e.status && e.status.className === 'UserStatusOnline'),
         verified: !!(e && e.verified), bot: !!(e && e.bot),
+        avatarUrl: (uid && e && e.photo) ? '/api/telegram-account/media/' + mediaToken(uid, token, null, 'avatar') : null,
         last: messageOf(dlg.message),
         date: dlg.date ? new Date(dlg.date * 1000).toISOString() : null,
       });
@@ -262,12 +307,12 @@ async function listDialogs(session, limit) {
     return { chats, session: client.session.save() };
   });
 }
-async function getChatMessages(session, token, limit) {
+async function getChatMessages(session, token, limit, uid) {
   const peer = peerFromToken(token);
   if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
   return withClient(session, async (client) => {
     const msgs = await client.getMessages(peer, { limit: Math.min(Math.max(limit || 50, 1), 100) });
-    const list = [...msgs].map(messageOf).filter(Boolean).reverse();
+    const list = [...msgs].map(m => messageOf(m, uid, token)).filter(Boolean).reverse();
     // Resolve sender names for group chats (unique ids, best effort).
     const ids = [...new Set(list.filter(m => !m.out && m.senderId).map(m => m.senderId))].slice(0, 30);
     if (ids.length > 1) {
@@ -281,13 +326,57 @@ async function getChatMessages(session, token, limit) {
     return { messages: list, session: client.session.save() };
   });
 }
-async function sendChatMessage(session, token, text) {
+async function sendChatMessage(session, token, text, uid) {
   const peer = peerFromToken(token);
   if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
   return withClient(session, async (client) => {
     const sent = await client.sendMessage(peer, { message: String(text) });
-    return { message: messageOf(sent), session: client.session.save() };
+    return { message: messageOf(sent, uid, token), session: client.session.save() };
   });
 }
 
-module.exports = { listDialogs, getChatMessages, sendChatMessage, peerToken, peerFromToken,  apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint, hashFingerprint };
+const mediaCache = new Map(); // key -> {buf, mime, at}; bounded below
+let mediaCacheBytes = 0;
+async function downloadMedia(session, data) {
+  const peer = peerFromToken(data.peer);
+  if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
+  const key = data.variant + ':' + JSON.stringify(peer.toJSON ? peer.toJSON() : peer) + ':' + (data.msgId || '');
+  const hit = mediaCache.get(key);
+  if (hit) { hit.at = Date.now(); return { ...hit, session: null, cached: true }; }
+  return withClient(session, async (client) => {
+    let buf = null, mime = 'application/octet-stream', fileName = null;
+    if (data.variant === 'avatar') {
+      buf = await client.downloadProfilePhoto(peer, { isBig: false });
+      mime = 'image/jpeg';
+    } else {
+      const msgs = await client.getMessages(peer, { ids: [Number(data.msgId)] });
+      const m = msgs && msgs[0];
+      if (!m || !m.media) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
+      const kind = mediaKind(m);
+      const doc = m.media.document;
+      if (doc) { mime = doc.mimeType || mime; for (const a of doc.attributes || []) if (a.className === 'DocumentAttributeFilename') fileName = a.fileName; }
+      if (kind === 'photo' && !doc) mime = 'image/jpeg';
+      if (data.variant === 'thumb') {
+        // Largest thumbnail; photos: largest size. Fall back to full for small media.
+        buf = await client.downloadMedia(m, { thumb: 99 }).catch(() => null);
+        if (!buf && kind === 'photo') buf = await client.downloadMedia(m, {});
+        if (buf) mime = 'image/jpeg';
+      } else {
+        buf = await client.downloadMedia(m, {});
+      }
+    }
+    if (!buf || !buf.length) { const e = new Error('MEDIA_EMPTY'); e.code = 'peer_invalid'; throw e; }
+    buf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    if (buf.length <= 25 * 1024 * 1024) {
+      mediaCache.set(key, { buf, mime, fileName, at: Date.now() });
+      mediaCacheBytes += buf.length;
+      while ((mediaCacheBytes > 120 * 1024 * 1024 || mediaCache.size > 300) && mediaCache.size) {
+        let oldestK = null, oldestAt = Infinity;
+        for (const [k, v] of mediaCache) if (v.at < oldestAt) { oldestAt = v.at; oldestK = k; }
+        mediaCacheBytes -= mediaCache.get(oldestK).buf.length; mediaCache.delete(oldestK);
+      }
+    }
+    return { buf, mime, fileName, session: client.session.save(), cached: false };
+  });
+}
+module.exports = { downloadMedia, mediaToken, mediaFromToken, listDialogs, getChatMessages, sendChatMessage, peerToken, peerFromToken,  apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint, hashFingerprint };
