@@ -4,6 +4,7 @@
   "description": "Admin Customer Backend API - High Performance with Cloudflare R2 + Telegram Bot (Multi-bot + Lesson Notifications)",
   "main": "server.js",
   "scripts": {
+    "prestart": "node --test test/startup-routes.test.js",
     "start": "node server.js",
     "dev": "nodemon server.js",
     "cluster": "node cluster.js",

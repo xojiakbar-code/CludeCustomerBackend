@@ -1,38 +1,9 @@
 // Telegram account linking: MTProto user auth (phone -> code -> 2FA) via GramJS.
-
-// Media/avatar proxy: signed expiring token (img/video tags send no auth header).
-router.get('/media/:token', async (req, res) => {
-  try {
-    const data = tg.mediaFromToken(req.params.token);
-    if (!data) return res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' });
-    const { s } = await getAdmin(data.uid);
-    const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
-    if (!enc) return res.status(404).json({ success: false, code: 'not_linked', message: 'not_linked' });
-    const sess = decSession(enc);
-    if (!sess) return res.status(404).json({ success: false, code: 'session_expired', message: 'session_expired' });
-    const r = await tg.downloadMedia(sess, data);
-    if (r.session) await persistSession({ userId: data.uid }, s, sess, r.session);
-    const total = r.buf.length;
-    res.set('Content-Type', r.mime || 'application/octet-stream');
-    res.set('Cache-Control', 'private, max-age=86400');
-    res.set('Accept-Ranges', 'bytes');
-    if (r.fileName) res.set('Content-Disposition', 'inline; filename="' + String(r.fileName).replace(/["\\]/g, '') + '"');
-    const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
-    if (range) {
-      let start = range[1] === '' ? Math.max(0, total - Number(range[2] || 0)) : Number(range[1]);
-      let end = range[1] === '' ? total - 1 : (range[2] === '' ? total - 1 : Math.min(Number(range[2]), total - 1));
-      if (start > end || start >= total) { res.set('Content-Range', 'bytes */' + total); return res.status(416).end(); }
-      res.status(206); res.set('Content-Range', 'bytes ' + start + '-' + end + '/' + total);
-      res.set('Content-Length', String(end - start + 1));
-      return res.end(r.buf.subarray(start, end + 1));
-    }
-    res.set('Content-Length', String(total));
-    return res.end(r.buf);
-  } catch (e) { console.error('[telegram-account] media', e && e.message); if (!res.headersSent) res.status(404).json({ success: false, code: 'peer_invalid', message: 'peer_invalid' }); }
-});
-
 // Legacy bot deep-link kept at /link-code. Sessions stored AES-256-GCM encrypted
 // in telegramsettings.ownerTelegramMtproto.sessionEnc; never returned to frontend.
+// STRUCTURE: requires + router FIRST, helpers next, routes after helpers,
+// module.exports last. Never insert a route above this header (TDZ crash:
+// "Cannot access 'router' before initialization" took both backends down twice).
 const ex = require('express'); const router = ex.Router(); const crypto = require('crypto');
 const { supabase } = require('../config/supabase'); const { authAdminCustomer } = require('../middleware/auth');
 const { decryptToken } = require('../utils/tokenHelpers'); const telegramBot = require('../telegram-bot');
