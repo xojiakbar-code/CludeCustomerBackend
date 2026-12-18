@@ -54,3 +54,22 @@ test('internal secret check', () => {
   assert.ok(poof.checkInternalSecret(poof.internalSecret()));
   assert.ok(!poof.checkInternalSecret('wrong'));
 });
+
+test('check-unread request is read-only, never sends (regression)', () => {
+  const names = ai.selectTools([{ role: 'user', content: "Menga kimdur xabar yozmabdimi poff dand ekshir" }]).map(x => x.name);
+  assert.deepEqual(names.sort(), ['poof_list_chats', 'poof_read_messages']);
+  assert.ok(ai.isPoofCheckText("Menga kimdur xabar yozmabdimi poff dand ekshir"));
+  assert.ok(!ai.hasExplicitPoofSendText("Menga kimdur xabar yozmabdimi poff dand ekshir"));
+  assert.ok(!ai.explicitPoofSendCall("Menga kimdur xabar yozmabdimi poff dand ekshir", { chat: 'CludeCRM', text: 'Nima gap Test Xabar' }));
+});
+
+test('send only with explicit recipient + exact text', () => {
+  assert.ok(ai.hasExplicitPoofSendText("Poofda Onamga salom deb xabar yubor"));
+  assert.ok(ai.explicitPoofSendCall("Poofda Onamga salom deb xabar yubor", { chat: 'Onam', text: 'salom' }));
+  // invented text / recipient not in user message -> blocked
+  assert.ok(!ai.explicitPoofSendCall("Poofda Onamga salom deb xabar yubor", { chat: 'Onam', text: 'Nima gap Test Xabar' }));
+  assert.ok(!ai.explicitPoofSendCall("Poofda Onamga salom deb xabar yubor", { chat: 'CludeCRM', text: 'salom' }));
+  // no text given -> no send tool
+  const names = ai.selectTools([{ role: 'user', content: 'Poofda Onamga xabar yubor' }]).map(x => x.name);
+  assert.ok(!names.includes('poof_send_message'));
+});
