@@ -105,7 +105,7 @@ async function uploadToR2(buffer, key, contentType = 'image/jpeg') {
             CacheControl: 'public, max-age=31536000'
         });
 
-        await R2.send(command);
+        await R2.send(command, { abortSignal: AbortSignal.timeout(20000) });
         const publicUrl = `${PUBLIC_URL}/${key}`;
         console.log(`✅ R2 ga yuklandi: ${key}`);
         return publicUrl;
@@ -123,7 +123,7 @@ async function deleteFromR2(key) {
             Bucket: BUCKET_NAME,
             Key: key
         });
-        await R2.send(command);
+        await R2.send(command, { abortSignal: AbortSignal.timeout(10000) });
         console.log(`🗑 R2 dan o'chirildi: ${key}`);
     } catch (error) {
         console.error('❌ R2 o\'chirish xatosi:', error.message);

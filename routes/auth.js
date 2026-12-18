@@ -25,6 +25,15 @@ const upload = multer({
     limits: { fileSize: 5 * 1024 * 1024 }
 });
 
+
+// Tashqi chaqiruv osilib qolsa upload 100% da qotmasin (b135)
+function withTimeout(promise, ms, label) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' vaqtida javob bermadi, qayta urinib ko\'ring!')), ms))
+    ]);
+}
+
 function pick(obj, ...names) {
     if (!obj) return undefined;
     for (const n of names) {
@@ -385,21 +394,21 @@ router.post('/avatar', authAdminCustomer, uploadLimiter, upload.single('avatar')
         const user = await getUserById(req.userId);
         const oldAvatar = avatarOf(user);
 
-        const { publicUrl } = await processAndUploadAvatar(req.file.buffer, 'profile', req.userId, req.file.mimetype);
+        const { publicUrl } = await withTimeout(processAndUploadAvatar(req.file.buffer, 'profile', req.userId, req.file.mimetype), 30000, 'Rasm yuklash');
         uploadedUrl = publicUrl;
 
-        await storeAvatar(req.userId, publicUrl, user);
+        await withTimeout(storeAvatar(req.userId, publicUrl, user), 15000, 'Saqlash');
 
         // Read-back: saqlanganini tekshiramiz — bo'lmasa soxta success
         // qaytarmaymiz (rasm bir ko'rinib eski holatiga qaytmasin)
-        const updatedUser = await getUserById(req.userId);
+        const updatedUser = await withTimeout(getUserById(req.userId), 10000, 'Tekshirish');
         if (avatarOf(updatedUser) !== publicUrl) {
             return res.status(500).json({ success: false, message: 'Profil rasmi saqlanmadi, qayta urining!' });
         }
 
         if (oldAvatar && oldAvatar !== publicUrl) {
             const oldKey = extractKeyFromUrl(oldAvatar);
-            if (oldKey) { try { await deleteFromR2(oldKey); } catch (e) { console.warn('Eski profil rasmi R2:', e.message); } }
+            if (oldKey) { deleteFromR2(oldKey).catch(e => console.warn('Eski profil rasmi R2:', e.message)); }
         }
 
         res.json({ success: true, message: 'Profil rasmi yuklandi!', avatar: publicUrl, user: outUser(updatedUser) });
