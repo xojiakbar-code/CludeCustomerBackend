@@ -59,6 +59,43 @@ async function writeProfileAvatarFallback(userId, url) {
     if (error) throw error;
 }
 
+// telegramsettings ichidagi bitta kalitni yozish/o'chirish (merge bilan)
+async function writeSettingsKey(userId, key, value) {
+    const fresh = await getUserById(userId);
+    let s = (fresh && pick(fresh, 'telegramsettings', 'telegramSettings')) || {};
+    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
+    if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
+    const next = { ...s };
+    if (value) next[key] = value; else delete next[key];
+    const { error } = await supabase
+        .from('admincustomers')
+        .update({ telegramsettings: next, updatedat: new Date().toISOString() })
+        .eq('id', String(userId));
+    if (error) throw error;
+}
+function settingsOf(user) {
+    let s = (user && pick(user, 'telegramsettings', 'telegramSettings')) || {};
+    if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
+    return (s && typeof s === 'object' && !Array.isArray(s)) ? s : {};
+}
+// Logo/brend: ustun bo'lsa ustun, bo'lmasa telegramsettings fallback
+function logoOf(user) { return (user && user.logo) || settingsOf(user).brandLogo || null; }
+function brandOf(user) {
+    const raw = pick(user, 'brandname', 'brandName') || settingsOf(user).brandName || 'CludeCRM';
+    return raw === 'Clude CRM' ? 'CludeCRM' : raw;
+}
+async function storeLogo(userId, url) {
+    const { error } = await supabase
+        .from('admincustomers')
+        .update({ logo: url, updatedat: new Date().toISOString() })
+        .eq('id', String(userId));
+    if (error && !isMissingColumnError(error)) throw error;
+    if (error) { await writeSettingsKey(userId, 'brandLogo', url); return 'fallback'; }
+    // ustunga yozildi — eski fallback qolib ketmasin
+    try { await writeSettingsKey(userId, 'brandLogo', null); } catch (e) {}
+    return 'column';
+}
+
 // Avatar URL ni saqlash: avval avatar ustuni, ustun yo'q bo'lsa fallback JSON.
 // Ustunga yozilsa eski fallback qiymat tozalanadi (o'chirilganda qaytib chiqmasin).
 async function storeAvatar(userId, url, currentUser) {
@@ -110,9 +147,9 @@ function outUser(user) {
         language: user.language || 'uz',
         theme: user.theme || 'auto',
         avatar: avatarOf(user),
-        brandName: pick(user, 'brandname', 'brandName') === 'Clude CRM' ? 'CludeCRM' : (pick(user, 'brandname', 'brandName') || 'CludeCRM'),
-        brandname: pick(user, 'brandname', 'brandName') === 'Clude CRM' ? 'CludeCRM' : (pick(user, 'brandname', 'brandName') || 'CludeCRM'),
-        logo: user.logo || null
+        brandName: brandOf(user),
+        brandname: brandOf(user),
+        logo: logoOf(user)
     };
 }
 
@@ -247,7 +284,7 @@ router.put('/profile', authAdminCustomer, async (req, res) => {
 
         // Ustun nomi variantlari (schoolname/centername/...) — safeWrite
         // yo'q ustunni aliasga ko'chiradi yoki tashlab, log yozadi.
-        await safeWrite({
+        const writeResult = await safeWrite({
             table: 'admincustomers', op: 'update', id: String(userId),
             payload: updateData,
             aliases: {
@@ -257,7 +294,16 @@ router.put('/profile', authAdminCustomer, async (req, res) => {
             }
         });
 
+        // Brend nomi ustun yo'qligi sabab tashlab ketilgan bo'lsa fallback JSON ga yozamiz
+        if (brandName !== undefined && writeResult.dropped.includes('brandname')) {
+            await writeSettingsKey(userId, 'brandName', updateData.brandname);
+        }
+
         const updatedUser = await getUserById(userId);
+        // Read-back: saqlanganini tekshiramiz, bo'lmasa soxta success qaytarmaymiz
+        if (brandName !== undefined && brandOf(updatedUser) !== (updateData.brandname === 'Clude CRM' ? 'CludeCRM' : updateData.brandname)) {
+            return res.status(500).json({ success: false, message: 'Brend nomi saqlanmadi, qayta urining!' });
+        }
 
         res.json({ success: true, message: 'Profil yangilandi!', user: outUser(updatedUser) });
     } catch (error) {
@@ -283,19 +329,20 @@ router.post('/logo', authAdminCustomer, uploadLimiter, upload.single('logo'), as
 
         const user = await getUserById(req.userId);
 
-        if (user?.logo) {
-            const oldKey = extractKeyFromUrl(user.logo);
+        if (logoOf(user)) {
+            const oldKey = extractKeyFromUrl(logoOf(user));
             if (oldKey) await deleteFromR2(oldKey);
         }
 
-        const { publicUrl } = await processAndUploadAvatar(req.file.buffer, 'logos', req.userId, req.file.mimetype);
+        const { publicUrl } = await processAndUploadAvatar(req.file.buffer, 'logos', req.userId, req.file.mimetype, { preserveAspect: true });
 
-        await supabase
-            .from('admincustomers')
-            .update({ logo: publicUrl, updatedat: new Date().toISOString() })
-            .eq('id', String(req.userId));
+        await storeLogo(req.userId, publicUrl);
+        const saved = await getUserById(req.userId);
+        if (logoOf(saved) !== publicUrl) {
+            return res.status(500).json({ success: false, message: 'Logo saqlanmadi, qayta urining!' });
+        }
 
-        res.json({ success: true, message: 'Logo yuklandi!', logo: publicUrl });
+        res.json({ success: true, message: 'Logo yuklandi!', logo: publicUrl, user: outUser(saved) });
     } catch (error) {
         console.error('❌ Logo upload:', error);
         res.status(500).json({ success: false, message: error.message });
@@ -309,15 +356,12 @@ router.delete('/logo', authAdminCustomer, async (req, res) => {
     try {
         const user = await getUserById(req.userId);
 
-        if (user?.logo) {
-            const key = extractKeyFromUrl(user.logo);
+        if (logoOf(user)) {
+            const key = extractKeyFromUrl(logoOf(user));
             if (key) await deleteFromR2(key);
         }
 
-        await supabase
-            .from('admincustomers')
-            .update({ logo: null, updatedat: new Date().toISOString() })
-            .eq('id', String(req.userId));
+        await storeLogo(req.userId, null);
 
         res.json({ success: true, message: 'Logo o\'chirildi!' });
     } catch (error) {

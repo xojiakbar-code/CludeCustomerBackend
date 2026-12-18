@@ -56,7 +56,7 @@ function mediaDurationSeconds(buf, mimetype) {
     return null;
 }
 
-async function processAndUploadAvatar(fileBuffer, folder, id, mimetype = 'image/jpeg') {
+async function processAndUploadAvatar(fileBuffer, folder, id, mimetype = 'image/jpeg', options = {}) {
     if (!fileBuffer || !fileBuffer.length) throw new Error('Fayl bo\'sh!');
     if (fileBuffer.length > MAX_SIZE) throw new Error('Fayl hajmi 5 MB dan oshmasligi kerak!');
     if (VIDEO_TYPES[mimetype] || mimetype === 'image/gif') {
@@ -77,14 +77,29 @@ async function processAndUploadAvatar(fileBuffer, folder, id, mimetype = 'image/
 
     let pipeline = null;
     try {
-        pipeline = sharp(fileBuffer);
-        const processedBuffer = await pipeline
-            .resize(400, 400, { fit: 'cover', position: 'center' })
-            .jpeg({ quality: 85 })
-            .toBuffer();
-
-        const key = `avatars/${folder}/${id}_${Date.now()}.jpg`;
-        const publicUrl = await uploadToR2(processedBuffer, key, 'image/jpeg');
+        pipeline = sharp(fileBuffer).rotate();
+        let processedBuffer, ext, outType;
+        if (options.preserveAspect) {
+            // Logo: istalgan o'lcham/n nisbat qabul qilinadi, kesilmaydi.
+            // Faqat juda katta rasm 1024 ichiga sig'dirib kichraytiriladi,
+            // shaffoflik saqlanadi (PNG/WebP/AVIF -> PNG).
+            const resized = pipeline.resize(1024, 1024, { fit: 'inside', withoutEnlargement: true });
+            if (mimetype === 'image/jpeg' || mimetype === 'image/jpg') {
+                processedBuffer = await resized.jpeg({ quality: 90 }).toBuffer();
+                ext = 'jpg'; outType = 'image/jpeg';
+            } else {
+                processedBuffer = await resized.png().toBuffer();
+                ext = 'png'; outType = 'image/png';
+            }
+        } else {
+            processedBuffer = await pipeline
+                .resize(400, 400, { fit: 'cover', position: 'center' })
+                .jpeg({ quality: 85 })
+                .toBuffer();
+            ext = 'jpg'; outType = 'image/jpeg';
+        }
+        const key = `avatars/${folder}/${id}_${Date.now()}.${ext}`;
+        const publicUrl = await uploadToR2(processedBuffer, key, outType);
         return { publicUrl, key };
     } catch (error) {
         throw new Error('Rasm qayta ishlanmadi: ' + error.message);
