@@ -94,12 +94,15 @@ async function withClient(sessionString, fn) {
 // avatar/photo (50+ parallel) flooded Telegram and timed out. One warm
 // client per session, idle-disconnected after 2 min.
 const clientPool = new Map();
-async function withPooledClient(sessionString, fn, retried) {
-  const key = require('crypto').createHash('sha256').update(String(sessionString)).digest('hex');
+async function withPooledClient(sessionString, fn, retried, poolId) {
+  // Key by account id, NOT session string: GramJS rotates the saved session
+  // string, and keying by it spawned a 2nd pooled client with the same auth
+  // key while the 1st was still warm -> AUTH_KEY_DUPLICATED on one host.
+  const key = poolId ? 'uid:' + poolId : require('crypto').createHash('sha256').update(String(sessionString)).digest('hex');
   let entry = clientPool.get(key);
   if (!entry) {
     const { client, apiId, apiHash } = makeClient(sessionString);
-    entry = { client, apiId, apiHash, ready: null, timer: null, refs: 0 };
+    entry = { client, apiId, apiHash, ready: null, timer: null, refs: 0, queue: Promise.resolve() };
     entry.ready = client.connect().catch((e) => { clientPool.delete(key); throw e; });
     clientPool.set(key, entry);
   }
@@ -107,7 +110,12 @@ async function withPooledClient(sessionString, fn, retried) {
   if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
   try {
     await entry.ready;
-    return await fn(entry.client, entry.apiId, entry.apiHash);
+    // Serialize: parallel getDialogs/getMessages on one client stall each other.
+    entry.queue = (entry.queue || Promise.resolve()).catch(() => {});
+    let release; const gate = new Promise((r) => { release = r; });
+    const prev = entry.queue; entry.queue = prev.then(() => gate);
+    await prev;
+    try { return await fn(entry.client, entry.apiId, entry.apiHash); } finally { release(); }
   } catch (e) {
     const msg = String((e && (e.errorMessage || e.message)) || e || '');
     if (/CONNECTION|NETWORK|TIMEOUT|AUTH_KEY/i.test(msg)) {
@@ -119,7 +127,7 @@ async function withPooledClient(sessionString, fn, retried) {
     // to idle out, retry once with a fresh connection.
     if (!retried && /AUTH_KEY_DUPLICATED/.test(msg)) {
       await new Promise((r) => setTimeout(r, 3000));
-      return withPooledClient(sessionString, fn, true);
+      return withPooledClient(sessionString, fn, true, poolId);
     }
     throw e;
   } finally {
@@ -326,14 +334,13 @@ function messageOf(m, uid, peer) {
 }
 async function listDialogs(session, limit, uid) {
   return withPooledClient(session, async (client) => {
-    const me = await client.getMe().catch(() => null);
-    const dialogs = await client.getDialogs({ limit: Math.min(Math.max(limit || 50, 1), 100) });
+    const dialogs = await withTimeout(client.getDialogs({ limit: Math.min(Math.max(limit || 50, 1), 100) }), 25000, 'dialogs');
     const chats = [];
     for (const dlg of dialogs) {
       const e = dlg.entity;
       const token = peerToken(dlg.inputEntity);
       if (!token) continue;
-      const isSelf = !!(me && e && String(e.id) === String(me.id) && dlg.isUser);
+      const isSelf = !!(e && e.self && dlg.isUser);
       chats.push({
         peer: token,
         title: isSelf ? 'Saqlangan xabarlar' : entityTitle(e, dlg),
@@ -349,7 +356,7 @@ async function listDialogs(session, limit, uid) {
       });
     }
     return { chats, session: client.session.save() };
-  });
+  }, false, uid);
 }
 async function getChatMessages(session, token, limit, uid) {
   const peer = peerFromToken(token);
@@ -368,7 +375,7 @@ async function getChatMessages(session, token, limit, uid) {
     }
     client.markAsRead(peer).catch(() => {});
     return { messages: list, session: client.session.save() };
-  });
+  }, false, uid);
 }
 async function sendChatMessage(session, token, text, uid) {
   const peer = peerFromToken(token);
@@ -376,7 +383,7 @@ async function sendChatMessage(session, token, text, uid) {
   return withPooledClient(session, async (client) => {
     const sent = await client.sendMessage(peer, { message: String(text) });
     return { message: messageOf(sent, uid, token), session: client.session.save() };
-  });
+  }, false, uid);
 }
 
 const mediaCache = new Map(); // key -> {buf, mime, at}; bounded below
@@ -448,7 +455,7 @@ async function downloadMedia(session, data) {
           }
         }
         return { buf, mime, fileName, session: null, cached: false };
-      });
+      }, false, data.uid);
     } finally { release(); mediaInflight.delete(key); }
   })();
   mediaInflight.set(key, job);

@@ -10,6 +10,7 @@ const { decryptToken } = require('../utils/tokenHelpers'); const telegramBot = r
 const { encrypt, decrypt } = require('../config/crypto');
 const tg = require('../services/telegramUserAuth');
 const tgPrimary = require('../utils/telegramPrimary');
+const tgCache = new Map(); const tgInflight = new Map();
 const pick = (o, ...n) => { for (const k of n) if (o && o[k] != null) return o[k]; };
 async function getAdmin(id) { const { data } = await supabase.from('admincustomers').select('*').eq('id', String(id)).maybeSingle(); let s = pick(data, 'telegramsettings', 'telegramSettings') || {}; if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } } return { admin: data, s }; }
 async function save(id, s) { const { error } = await supabase.from('admincustomers').update({ telegramsettings: s, updatedat: new Date().toISOString() }).eq('id', String(id)); if (error) throw error; }
@@ -95,7 +96,7 @@ router.use(async (req, res, next) => {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-single1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
+  res.json({ success: true, version: 'tg-cache1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -192,6 +193,7 @@ router.delete('/', authAdminCustomer, async (req, res) => {
     const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
     if (enc && tg.apiConfig().configured) { try { await tg.logOut(decSession(enc)); } catch (_) {} }
     delete s.ownerTelegram; delete s.ownerTelegramLink; delete s.ownerTelegramMtproto; delete s.ownerTelegramPending;
+    for (const k of [...tgCache.keys()]) if (k.includes(':' + req.userId)) tgCache.delete(k);
     await save(req.userId, s); res.json({ success: true, linked: false });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -215,20 +217,38 @@ async function persistSession(req, s, oldSess, newSess) {
     await saveKey(req.userId, 'ownerTelegramMtproto', cur);
   } catch (_) {}
 }
+
+// Server cache (stale-while-revalidate): chats/messages return instantly
+// from memory, refresh in background. First-ever load still waits for MTProto.
+function cached(key, ttl, loader) {
+  const hit = tgCache.get(key);
+  const refresh = () => {
+    if (tgInflight.has(key)) return tgInflight.get(key);
+    const job = loader().then((v) => { tgCache.set(key, { v, at: Date.now() }); return v; })
+      .finally(() => tgInflight.delete(key));
+    tgInflight.set(key, job); return job;
+  };
+  if (hit) { if (Date.now() - hit.at > ttl) refresh().catch(() => {}); return Promise.resolve({ ...hit.v, cached: true, cachedAt: hit.at }); }
+  return refresh();
+}
 router.get('/chats', authAdminCustomer, async (req, res) => {
   try {
     const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50, req.userId);
-    await persistSession(req, ctx.s, ctx.sess, r.session);
-    res.json({ success: true, chats: r.chats });
+    const r = await cached('chats:' + req.userId, 20000, async () => {
+      const x = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50, req.userId);
+      await persistSession(req, ctx.s, ctx.sess, x.session); return { chats: x.chats };
+    });
+    res.json({ success: true, chats: r.chats, cached: !!r.cached, cachedAt: r.cachedAt || Date.now() });
   } catch (e) { fail(res, e, 'chats'); }
 });
 router.get('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
   try {
     const ctx = await linkedSession(req, res); if (!ctx) return;
-    const r = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50, req.userId);
-    await persistSession(req, ctx.s, ctx.sess, r.session);
-    res.json({ success: true, messages: r.messages });
+    const r = await cached('msgs:' + req.userId + ':' + req.params.peer, 10000, async () => {
+      const x = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50, req.userId);
+      await persistSession(req, ctx.s, ctx.sess, x.session); return { messages: x.messages };
+    });
+    res.json({ success: true, messages: r.messages, cached: !!r.cached, cachedAt: r.cachedAt || Date.now() });
   } catch (e) { fail(res, e, 'messages'); }
 });
 router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
@@ -238,6 +258,7 @@ router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
     if (text.length > 4096) return res.status(400).json({ success: false, code: 'message_too_long', message: 'message_too_long' });
     const ctx = await linkedSession(req, res); if (!ctx) return;
     const r = await tg.sendChatMessage(ctx.sess, req.params.peer, text, req.userId);
+    tgCache.delete('chats:' + req.userId); tgCache.delete('msgs:' + req.userId + ':' + req.params.peer);
     await persistSession(req, ctx.s, ctx.sess, r.session);
     res.json({ success: true, message: r.message });
   } catch (e) { fail(res, e, 'send'); }
