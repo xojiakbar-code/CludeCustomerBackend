@@ -91,29 +91,25 @@ async function storeLogo(userId, url) {
         .eq('id', String(userId));
     if (error && !isMissingColumnError(error)) throw error;
     if (error) { await writeSettingsKey(userId, 'brandLogo', url); return 'fallback'; }
-    // ustunga yozildi — eski fallback qolib ketmasin
-    try { await writeSettingsKey(userId, 'brandLogo', null); } catch (e) {}
-    return 'column';
+    // ustunga yozildi — fallback ham bir xil qiymatga yangilanadi (eski qolmasin)
+    try { await writeSettingsKey(userId, 'brandLogo', url); } catch (e) {}
+    return 'column+fallback';
 }
 
-// Avatar URL ni saqlash: avval avatar ustuni, ustun yo'q bo'lsa fallback JSON.
-// Ustunga yozilsa eski fallback qiymat tozalanadi (o'chirilganda qaytib chiqmasin).
+// Avatar URL ni saqlash: avatar ustuni bo'lsa ustunga VA fallback JSON ga
+// bir xil qiymat yoziladi (b133). Ilgari faqat bittasiga yozilardi: ustunda
+// eski qiymat qolib ketsa avatarOf() eskisini qaytarib, yangi rasm bir marta
+// ko'rinib keyin eski holatiga qaytardi. Ikkala joyda bir xil bo'lsa har
+// qanday o'quvchi (CludeCRM, Admin Main, sync) yangisini ko'radi.
 async function storeAvatar(userId, url, currentUser) {
     const { error } = await supabase
         .from('admincustomers')
         .update({ avatar: url, updatedat: new Date().toISOString() })
         .eq('id', String(userId));
-    if (!error) {
-        const s = (currentUser && pick(currentUser, 'telegramsettings', 'telegramSettings')) || {};
-        if (s && typeof s === 'object' && s.profileAvatar) {
-            try { await writeProfileAvatarFallback(userId, null); }
-            catch (e) { console.warn('profileAvatar fallback tozalash:', e.message); }
-        }
-        return 'column';
-    }
-    if (!isMissingColumnError(error)) throw error;
+    if (error && !isMissingColumnError(error)) throw error;
+    // Fallback ham yangilanadi (ustun bo'lsa ham) — eski qiymat qolmasin
     await writeProfileAvatarFallback(userId, url);
-    return 'fallback';
+    return error ? 'fallback' : 'column+fallback';
 }
 
 // Bitta userni topish — id bo'yicha
@@ -394,12 +390,18 @@ router.post('/avatar', authAdminCustomer, uploadLimiter, upload.single('avatar')
 
         await storeAvatar(req.userId, publicUrl, user);
 
+        // Read-back: saqlanganini tekshiramiz — bo'lmasa soxta success
+        // qaytarmaymiz (rasm bir ko'rinib eski holatiga qaytmasin)
+        const updatedUser = await getUserById(req.userId);
+        if (avatarOf(updatedUser) !== publicUrl) {
+            return res.status(500).json({ success: false, message: 'Profil rasmi saqlanmadi, qayta urining!' });
+        }
+
         if (oldAvatar && oldAvatar !== publicUrl) {
             const oldKey = extractKeyFromUrl(oldAvatar);
             if (oldKey) { try { await deleteFromR2(oldKey); } catch (e) { console.warn('Eski profil rasmi R2:', e.message); } }
         }
 
-        const updatedUser = await getUserById(req.userId);
         res.json({ success: true, message: 'Profil rasmi yuklandi!', avatar: publicUrl, user: outUser(updatedUser) });
     } catch (error) {
         // Saqlash muvaffaqiyatsiz bo'lsa yangi fayl R2 da yetim qolmasin
