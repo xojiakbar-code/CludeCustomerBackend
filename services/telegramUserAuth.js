@@ -1,15 +1,35 @@
 // Telegram user (MTProto) auth via GramJS — phone -> code -> optional 2FA.
 // Requires TELEGRAM_API_ID / TELEGRAM_API_HASH env (from my.telegram.org).
 // Sessions are returned to caller for encrypted storage; never logged.
-function apiConfig(env = process.env) {
-  const apiId = Number(env.TELEGRAM_API_ID || 0);
-  const apiHash = String(env.TELEGRAM_API_HASH || '').trim();
-  return { apiId, apiHash, configured: Number.isInteger(apiId) && apiId > 0 && /^[a-f0-9]{32}$/i.test(apiHash) };
+function cleanEnv(v) {
+  // Env values pasted into Render/Abasthan often carry quotes, backticks,
+  // spaces or zero-width chars — strip them before parsing.
+  return String(v == null ? '' : v).replace(/[​-‍﻿]/g, '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 }
-function normalizePhone(raw) {
+function apiConfig(env = process.env) {
+  let idRaw = cleanEnv(env.TELEGRAM_API_ID || env.TELEGRAM_APIID || env.TG_API_ID || '');
+  let hashRaw = cleanEnv(env.TELEGRAM_API_HASH || env.TELEGRAM_APIHASH || env.TG_API_HASH || '');
+  // Values swapped in the dashboard: id holds the 32-hex hash and vice versa.
+  if (/^[a-f0-9]{32}$/i.test(idRaw.replace(/\s/g, '')) && /^\d+$/.test(hashRaw.replace(/\s/g, ''))) {
+    const t = idRaw; idRaw = hashRaw; hashRaw = t;
+  }
+  const idDigits = idRaw.replace(/\D/g, '');
+  const apiId = idDigits ? Number(idDigits) : 0;
+  const hashMatch = hashRaw.replace(/\s/g, '').match(/[a-f0-9]{32}/i);
+  const apiHash = hashMatch ? hashMatch[0].toLowerCase() : '';
+  return { apiId, apiHash, configured: Number.isInteger(apiId) && apiId > 0 && apiHash.length === 32 };
+}
+function normalizePhone(raw, countryCode) {
   let p = String(raw || '').trim().replace(/[\s()-]/g, '');
-  if (p.startsWith('00')) p = '+' + p.slice(2);
-  if (!p.startsWith('+')) p = '+' + p.replace(/\D/g, '');
+  const cc = String(countryCode || '').replace(/\D/g, '');
+  if (cc && !p.startsWith('+') && !p.startsWith('00')) {
+    let local = p.replace(/\D/g, '').replace(/^0+/, '');
+    if (local.startsWith(cc) && local.length > cc.length + 6) local = local.slice(cc.length);
+    p = '+' + cc + local;
+  } else {
+    if (p.startsWith('00')) p = '+' + p.slice(2);
+    if (!p.startsWith('+')) p = '+' + p.replace(/\D/g, '');
+  }
   return /^\+\d{7,15}$/.test(p) ? p : null;
 }
 function mapError(e) {
@@ -20,7 +40,9 @@ function mapError(e) {
   if (/PHONE_CODE_EXPIRED/.test(m)) return { code: 'code_expired', message: m };
   if (/SESSION_PASSWORD_NEEDED/.test(m)) return { code: 'password_needed', message: m };
   if (/PASSWORD_HASH_INVALID/.test(m)) return { code: 'password_invalid', message: m };
-  if (/API_ID_INVALID|API_HASH_INVALID/.test(m)) return { code: 'api_invalid', message: m };
+  if (/API_ID_INVALID|API_HASH_INVALID|API_ID_PUBLISHED_FLOOD/.test(m)) return { code: 'api_invalid', message: m };
+  if (/PHONE_NUMBER_FLOOD|PHONE_PASSWORD_FLOOD|SEND_CODE_UNAVAILABLE/.test(m)) return { code: 'flood_wait', message: m };
+  if (/AUTH_RESTART|TIMEOUT|NETWORK|CONNECTION|ECONNRESET|ETIMEDOUT/i.test(m)) return { code: 'telegram_error', message: m };
   return { code: 'telegram_error', message: m || 'Telegram error' };
 }
 function makeClient(sessionString) {

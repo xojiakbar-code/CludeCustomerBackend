@@ -22,6 +22,8 @@ function status(s) {
   const pend = s.ownerTelegramPending;
   return {
     configured: tg.apiConfig().configured, apiConfigured: tg.apiConfig().configured,
+    // api_id is not a secret; exposing it lets us spot Render/Abasthan env mismatch via the LB.
+    apiId: tg.apiConfig().configured ? tg.apiConfig().apiId : null,
     botConfigured: !!s.botToken, botUsername: s.botUsername || (s.botToken ? 'cludecrm_bot' : null),
     linked: !!(m && m.sessionEnc) || !!o, method: m && m.sessionEnc ? 'mtproto' : (o ? 'bot' : null),
     account: acc ? { telegramId: acc.telegramId, username: acc.username || null, firstName: acc.firstName || '', lastName: acc.lastName || '', phone: maskPhone(acc.phone), linkedAt: acc.linkedAt } : null,
@@ -43,7 +45,7 @@ router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = awa
 router.post('/phone', authAdminCustomer, async (req, res) => {
   try {
     if (!tg.apiConfig().configured) return notConfigured(res);
-    const phone = tg.normalizePhone(req.body && req.body.phone);
+    const phone = tg.normalizePhone(req.body && req.body.phone, req.body && req.body.countryCode);
     if (!phone) return res.status(400).json({ success: false, code: 'phone_invalid', message: 'phone_invalid' });
     const r = await tg.sendCode(phone);
     await saveKey(req.userId, 'ownerTelegramPending', {
