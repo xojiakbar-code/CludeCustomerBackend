@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'poof-schedule1-20261218',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'poof-fast1-20261218',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -992,6 +992,22 @@ function extractiveAnswer(messages, question, lang) { const d = extractiveAnswer
 async function runTurn(req, res, messages, existingSend, executed = [], opts = {}) {
   const send = existingSend || streamer(res);
   try {
+    // Deterministik Poof reja: model chaqirilmaydi (63s o'ylanish yo'q),
+    // tasdiq kartasi darhol chiqadi.
+    const lastMsg = messages[messages.length - 1];
+    if (!executed.length && lastMsg?.role === 'user') {
+      const det = parsePoofScheduleRequest(String(lastMsg.content || ''));
+      if (det) {
+        const args = { ...det, lunaChatId: req.body?.chatId || null };
+        const tool = toolByName.poof_schedule_message;
+        const callId = 'poof-schedule-' + Date.now();
+        messages.push({ role: 'assistant', content: '', toolCalls: [{ id: callId, name: 'poof_schedule_message', args }] });
+        const action = { tool: 'poof_schedule_message', icon: tool.icon || 'clock', label: tool.label, source: tool.source || 'Poof', description: describeAction('poof_schedule_message', args), args, danger: false, toolCallId: callId };
+        send({ type: 'confirm_request', actions: [action], tool: action.tool, icon: action.icon, label: action.label, source: action.source, description: action.description, danger: false, token: signAction(req.userId, '__batch', { actions: [{ name: 'poof_schedule_message', args, toolCallId: callId }] }), toolCallId: callId, messages, executed });
+        send({ type: 'awaiting_confirm' });
+        return res.end();
+      }
+    }
     const { s } = await getSettings(req.userId);
     const ai = aiOf(s);
     if (!ai?.keyEnc) { send({ type: 'error', message: 'AI ulanmagan. Sozlamalar tugmasidan API kalit kiriting.', executed }); return res.end(); }
@@ -1406,6 +1422,37 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
   send({ type: 'thinking', label: 'Thinking...' });
   const actions = (data.name === '__batch' ? (data.args.actions || []) : [{ name: data.name, args: data.args, toolCallId: req.body?.toolCallId || 'confirm' }]).map(x => ({ ...x, args: normalizeToolArgs(x.name, x.args) }));
   const executed = [];
+  const scheduleOnly = actions.length && actions.every(a => a.name === 'poof_schedule_message');
+  if (scheduleOnly) {
+    for (const act of actions) {
+      if (req.body?.chatId && !act.args.lunaChatId) act.args.lunaChatId = req.body.chatId;
+      const tool = toolByName[act.name]; const t0 = Date.now();
+      send({ type: 'tool_start', tool: act.name, icon: tool?.icon || 'clock', label: tool?.label || act.name, source: tool?.source || 'Poof', args: act.args });
+      let content, text;
+      if (req.body?.approved) {
+        try {
+          const out = await execute(req.userId, act.name, act.args, {});
+          send({ type: 'tool_end', tool: act.name, ok: true, summary: out.summary, durationMs: Date.now() - t0 });
+          executed.push({ tool: act.name, label: tool?.label || act.name, summary: out.summary, ok: true });
+          content = out.data;
+          text = `Xabar soat ${act.args.time} ga ${out.data?.chat || act.args.chat} chatiga yuborish uchun rejalashtirildi.`;
+        } catch (e) {
+          send({ type: 'tool_end', tool: act.name, ok: false, summary: e.message, durationMs: Date.now() - t0 });
+          executed.push({ tool: act.name, label: tool?.label || act.name, summary: e.message, ok: false });
+          content = { error: e.message }; text = e.message;
+        }
+      } else {
+        send({ type: 'tool_end', tool: act.name, ok: false, summary: 'Foydalanuvchi bekor qildi', durationMs: 0 });
+        executed.push({ tool: act.name, label: tool?.label || act.name, summary: 'Foydalanuvchi bekor qildi', ok: false });
+        content = { cancelled: true }; text = 'Bekor qilindi.';
+      }
+      messages.push({ role: 'tool', toolCallId: act.toolCallId || 'confirm', name: act.name, content });
+      messages.push({ role: 'assistant', content: text });
+      send({ type: 'text', delta: text });
+    }
+    send({ type: 'done', messages, executed });
+    return res.end();
+  }
   const { s: st } = await getSettings(req.userId); const aiS = aiOf(st);
   const ctx = { provider: aiS?.provider, key: aiS?.keyEnc ? decryptToken(aiS.keyEnc) : null, onProgress: pr => send({ type: 'tool_progress', ...pr }) };
   for (const act of actions) {

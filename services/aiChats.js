@@ -122,6 +122,19 @@ async function saveChat(userId, { id, title, display, messages }) {
   return { id: chat.id, title: chatTitle, storage: 'supabase-json' };
 }
 
+async function appendAssistant(userId, chatId, text, meta = {}) {
+  if (!chatId || !text) return false;
+  const chat = await getChat(userId, chatId);
+  if (!chat) return false;
+  const display = Array.isArray(chat.display) ? chat.display : [];
+  if (meta.poofScheduleId && display.some(d => d.poofScheduleId === meta.poofScheduleId)) return true;
+  display.push({ role: 'assistant', plan: [], steps: [], answer: text, error: '', images: [], charts: [], confirmations: [], interrupted: false, poofScheduleId: meta.poofScheduleId || undefined });
+  const messages = Array.isArray(chat.messages) ? chat.messages : [];
+  messages.push({ role: 'assistant', content: text });
+  await saveChat(userId, { id: chat.id, title: chat.title, display, messages });
+  return true;
+}
+
 async function renameChat(userId, chatId, title) {
   title = String(title || '').slice(0, 80) || 'Chat';
   if (await probeTables()) {
@@ -152,4 +165,4 @@ async function deleteChat(userId, chatId) {
   return true;
 }
 
-module.exports = { listChats, getChat, saveChat, renameChat, deleteChat, _test: { missingTable, titleOf } };
+module.exports = { listChats, getChat, saveChat, appendAssistant, renameChat, deleteChat, _test: { missingTable, titleOf } };

@@ -52,7 +52,7 @@ async function create(userId, args = {}, resolveChat) {
   const chat = resolveChat ? await resolveChat(userId, args.chat) : { title: String(args.chat || '') };
   const item = {
     id: crypto.randomUUID(), chat: chat.title, chatQuery: String(args.chat || chat.title),
-    text, sendAt: sendAt.toISOString(), status: 'pending', attempts: 0,
+    text, sendAt: sendAt.toISOString(), status: 'pending', attempts: 0, lunaChatId: args.lunaChatId || null,
     createdAt: new Date().toISOString(),
   };
   const s = await loadRow(userId);
@@ -66,6 +66,12 @@ async function create(userId, args = {}, resolveChat) {
   };
 }
 
+async function notifyLuna(userId, item) {
+  if (!item.lunaChatId || item.lunaNotifiedAt) return;
+  const text = `Xabar yuborildi: "${item.chat}" chatiga "${item.text}"`;
+  await require('./aiChats').appendAssistant(userId, item.lunaChatId, text, { poofScheduleId: item.id });
+  item.lunaNotifiedAt = new Date().toISOString();
+}
 let ticking = false;
 async function tick(now = new Date()) {
   if (ticking || !tgPrimary.isPrimaryHost()) return { sent: 0 };
@@ -77,16 +83,26 @@ async function tick(now = new Date()) {
       let s = row.telegramsettings || {};
       if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } }
       const list = Array.isArray(s.poofScheduled) ? s.poofScheduled : [];
-      const due = list.filter(x => x.status === 'pending' && new Date(x.sendAt) <= now
-        && (!x.nextRetryAt || new Date(x.nextRetryAt) <= now));
+      const due = list.filter(x => (x.status === 'pending' && new Date(x.sendAt) <= now
+        && (!x.nextRetryAt || new Date(x.nextRetryAt) <= now))
+        || (x.status === 'sent' && x.lunaChatId && !x.lunaNotifiedAt));
       if (!due.length) continue;
       for (const item of due) {
+        if (item.status === 'sent') {
+          try { await notifyLuna(row.id, item); } catch (e) { console.error('[poof-schedule] Luna notify:', e.message); }
+          const fresh0 = await loadRow(row.id).catch(() => s);
+          const fl0 = Array.isArray(fresh0.poofScheduled) ? fresh0.poofScheduled : list;
+          const i0 = fl0.findIndex(x => x.id === item.id); if (i0 >= 0) fl0[i0] = item;
+          fresh0.poofScheduled = fl0; await saveSettings(row.id, fresh0).catch(() => {});
+          continue;
+        }
         // Claim first so a second tick/instance cannot double-send.
         item.status = 'sending'; item.attempts = (item.attempts || 0) + 1;
         s.poofScheduled = list; await saveSettings(row.id, s);
         try {
           await require('./poofChats').runLocal(row.id, 'send', { chat: item.chatQuery || item.chat, text: item.text });
           item.status = 'sent'; item.sentAt = new Date().toISOString(); delete item.error; sent++;
+          try { await notifyLuna(row.id, item); } catch (e) { console.error('[poof-schedule] Luna notify:', e.message); }
           console.log(`[poof-schedule] sent ${item.id} -> ${item.chat}`);
         } catch (e) {
           item.error = String(e.message || e).slice(0, 200);
@@ -119,4 +135,4 @@ function startPoofScheduleCron() {
 }
 function stopPoofScheduleCron() { if (timer) { clearInterval(timer); timer = null; } }
 
-module.exports = { parseSendAt, fmtTashkent, create, tick, startPoofScheduleCron, stopPoofScheduleCron };
+module.exports = { parseSendAt, fmtTashkent, create, tick, notifyLuna, startPoofScheduleCron, stopPoofScheduleCron };
