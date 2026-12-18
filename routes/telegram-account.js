@@ -96,7 +96,7 @@ router.use(async (req, res, next) => {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-poof-luna1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
+  res.json({ success: true, version: 'tg-poof-luna2-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -209,6 +209,16 @@ router.post('/internal/poof', async (req, res) => {
     const result = await poof.runLocal(uid, action, args || {});
     res.json({ success: true, result });
   } catch (e) { res.status(400).json({ success: false, message: e.message }); }
+});
+
+// Internal: wake primary + run due scheduled Poof messages now.
+router.post('/internal/poof-tick', async (req, res) => {
+  try {
+    const poof = require('../services/poofChats');
+    if (!poof.checkInternalSecret(req.headers['x-poof-internal'])) return res.status(403).json({ success: false, message: 'forbidden' });
+    const r = await require('../services/poofSchedule').tick();
+    res.json({ success: true, ...r });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 // ---- Chats via linked MTProto session ----

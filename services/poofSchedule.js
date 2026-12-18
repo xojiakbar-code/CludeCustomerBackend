@@ -25,7 +25,12 @@ function parseSendAt(args = {}, now = new Date()) {
   let sendAt = new Date(Date.UTC(y, mo, d, hh, mm) - TZ_OFFSET_MS);
   const tomorrow = /ertaga|tomorrow|завтра/i.test(String(args.day || args.kun || '') + ' ' + dateStr);
   if (tomorrow && !dm) sendAt = new Date(sendAt.getTime() + 86400000);
-  else if (sendAt.getTime() <= now.getTime() + 5000) sendAt = new Date(sendAt.getTime() + 86400000); // o'tgan vaqt (bugungi sana bilan ham) => ertaga
+  else if (sendAt.getTime() <= now.getTime() + 5000) {
+    // Vaqt endigina o'tgan bo'lsa (tasdiqlash kechikishi) — darhol yuboriladi;
+    // ancha o'tgan bo'lsa ertaga.
+    if (!dm && now.getTime() - sendAt.getTime() <= 120000) sendAt = new Date(now.getTime() + 1000);
+    else sendAt = new Date(sendAt.getTime() + 86400000);
+  }
   if (sendAt.getTime() <= now.getTime()) throw new Error('Vaqt o\'tib ketgan: ' + fmtTashkent(sendAt));
   if (sendAt.getTime() - now.getTime() > 31 * 86400000) throw new Error('Vaqt juda uzoq (maks 31 kun)');
   return sendAt;
@@ -59,6 +64,7 @@ async function create(userId, args = {}, resolveChat) {
   const list = Array.isArray(s.poofScheduled) ? s.poofScheduled : [];
   s.poofScheduled = [...list.filter(x => x.status === 'pending' || x.status === 'sending'), item].slice(-50);
   await saveSettings(userId, s);
+  armTimer(sendAt);
   const when = fmtTashkent(sendAt);
   return {
     data: { rejalashtirildi: true, chat: chat.title, matn: text.slice(0, 300), vaqt: when + ' (Toshkent)', id: item.id },
@@ -83,7 +89,8 @@ async function tick(now = new Date()) {
       let s = row.telegramsettings || {};
       if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } }
       const list = Array.isArray(s.poofScheduled) ? s.poofScheduled : [];
-      const due = list.filter(x => (x.status === 'pending' && new Date(x.sendAt) <= now
+      const due = list.filter(x => ((x.status === 'pending' || (x.status === 'sending'
+          && now - new Date(x.claimedAt || x.sendAt) > 90000)) && new Date(x.sendAt) <= now
         && (!x.nextRetryAt || new Date(x.nextRetryAt) <= now))
         || (x.status === 'sent' && x.lunaChatId && !x.lunaNotifiedAt));
       if (!due.length) continue;
@@ -97,17 +104,20 @@ async function tick(now = new Date()) {
           continue;
         }
         // Claim first so a second tick/instance cannot double-send.
-        item.status = 'sending'; item.attempts = (item.attempts || 0) + 1;
+        item.status = 'sending'; item.claimedAt = new Date().toISOString(); item.attempts = (item.attempts || 0) + 1;
         s.poofScheduled = list; await saveSettings(row.id, s);
         try {
-          await require('./poofChats').runLocal(row.id, 'send', { chat: item.chatQuery || item.chat, text: item.text });
+          await Promise.race([
+            require('./poofChats').runLocal(row.id, 'send', { chat: item.chatQuery || item.chat, text: item.text }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('Yuborish vaqti tugadi (40s)')), 40000)),
+          ]);
           item.status = 'sent'; item.sentAt = new Date().toISOString(); delete item.error; sent++;
           try { await notifyLuna(row.id, item); } catch (e) { console.error('[poof-schedule] Luna notify:', e.message); }
           console.log(`[poof-schedule] sent ${item.id} -> ${item.chat}`);
         } catch (e) {
           item.error = String(e.message || e).slice(0, 200);
-          if (item.attempts >= 3) { item.status = 'failed'; }
-          else { item.status = 'pending'; item.nextRetryAt = new Date(Date.now() + 60000).toISOString(); }
+          if (item.attempts >= 5) { item.status = 'failed'; }
+          else { item.status = 'pending'; item.nextRetryAt = new Date(Date.now() + 15000).toISOString(); }
           console.error(`[poof-schedule] ${item.id} attempt ${item.attempts}: ${item.error}`);
         }
         // Re-read to avoid clobbering concurrent settings writes.
@@ -126,13 +136,36 @@ async function tick(now = new Date()) {
 }
 
 let timer = null;
+const armed = new Set();
+function armTimer(sendAt) {
+  const delay = new Date(sendAt).getTime() - Date.now();
+  if (delay > 86400000) return;
+  const key = String(new Date(sendAt).getTime());
+  if (armed.has(key)) return; armed.add(key);
+  setTimeout(() => { armed.delete(key); tick().catch(() => {}); }, Math.max(0, delay) + 300).unref?.();
+}
+async function pingPrimaryTick() {
+  // Render free uxlab qolsa cron ishlamaydi — ikkinchi server uni uyg'otadi.
+  try {
+    const { internalSecret } = require('./poofChats');
+    await fetch(tgPrimary.primaryUrl() + '/api/telegram-account/internal/poof-tick', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-poof-internal': internalSecret() },
+      body: '{}', signal: AbortSignal.timeout(55000),
+    });
+  } catch (_) {}
+}
 function startPoofScheduleCron() {
   if (timer) return;
-  timer = setInterval(() => tick().catch(() => {}), 15000);
+  if (tgPrimary.isPrimaryHost()) {
+    timer = setInterval(() => tick().catch(() => {}), 10000);
+    console.log('✅ Poof schedule cron (10 sek, primary host)');
+    setTimeout(() => tick().catch(() => {}), 3000).unref?.();
+  } else {
+    timer = setInterval(() => pingPrimaryTick(), 30000);
+    console.log('✅ Poof schedule: primary uyg\'otish (30 sek)');
+  }
   if (timer.unref) timer.unref();
-  console.log('✅ Poof schedule cron (15 sek, primary host)');
-  setTimeout(() => tick().catch(() => {}), 3000).unref?.();
 }
 function stopPoofScheduleCron() { if (timer) { clearInterval(timer); timer = null; } }
 
-module.exports = { parseSendAt, fmtTashkent, create, tick, notifyLuna, startPoofScheduleCron, stopPoofScheduleCron };
+module.exports = { parseSendAt, fmtTashkent, create, tick, notifyLuna, armTimer, startPoofScheduleCron, stopPoofScheduleCron };

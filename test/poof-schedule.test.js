@@ -35,3 +35,9 @@ test('deterministic parse: text Poof, no date, past rolls tomorrow', () => {
   assert.equal(fmtTashkent(parseSendAt({time:'22:47',date:'2026-12-18'},now)),'2026-12-19 22:47');
   assert.equal(ai.cleanAnswer('poof_schedule_message(chat_id="clude_crm", message="Poof")'),'');
 });
+test('just-passed time sends immediately, old past rolls tomorrow', () => {
+  const now = new Date('2026-12-18T18:18:40Z'); // 23:18:40 Tashkent
+  const at = parseSendAt({ time: '23:18' }, now);
+  assert.ok(at.getTime() - now.getTime() <= 2000, fmtTashkent(at));
+  assert.equal(fmtTashkent(parseSendAt({ time: '23:10' }, now)), '2026-12-19 23:10');
+});
