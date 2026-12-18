@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'poof-luna3-crm-noimg-20261218',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'poof-schedule1-20261218',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -268,7 +268,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
-- Poof (bog'langan akkaunt chatlari): tekshirish/o'qish so'ralsa (kimdir yozdimi, o'qilmagan bormi, chatlarni ko'rsat) FAQAT poof_list_chats / poof_read_messages ishlat — HECH QACHON xabar yuborma, test xabar ham yuborma. poof_send_message faqat foydalanuvchi aniq qabul qiluvchini VA aniq xabar matnini aytganda chaqiriladi (masalan: Onamga 'salom' deb yubor); qabul qiluvchi yoki matn aytilmasa so'ra, o'zingdan matn to'qima. Tasdiq kartasi o'zi chiqadi. Poof bog'lanmagan bo'lsa xato matnidagi ko'rsatmani ayt.
+- Poof (bog'langan akkaunt chatlari): tekshirish/o'qish so'ralsa (kimdir yozdimi, o'qilmagan bormi, chatlarni ko'rsat) FAQAT poof_list_chats / poof_read_messages ishlat — HECH QACHON xabar yuborma, test xabar ham yuborma. poof_send_message faqat foydalanuvchi aniq qabul qiluvchini VA aniq xabar matnini aytganda chaqiriladi (masalan: Onamga 'salom' deb yubor); qabul qiluvchi yoki matn aytilmasa so'ra, o'zingdan matn to'qima. Agar foydalanuvchi VAQT aytsa (soat 22:47 da, ertaga 9:00 da) poof_schedule_message ishlat — xabar o'sha vaqtda avtomatik boradi, hozir yuborma. Tasdiq kartasi o'zi chiqadi. Poof bog'lanmagan bo'lsa xato matnidagi ko'rsatmani ayt.
 - Foydalanuvchi uzun kod qo'ysa u fayl bo'lib keladi ([Qo'yilgan fayl: App.jsx ...] + kod bloki): fayl mazmunini o'qib, savolga o'sha kod bo'yicha javob ber, xato bo'lsa tuzatilgan variantini to'liq yoz. Kod uchun web_search kerak emas.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM grafigi (to'lov usullari ulushi, oylik daromad/zarar, guruhlar to'lishi, davomat foizi) bo'lsa chart_data chaqir va qaytgan type/title/labels/series/unitni make_chartga AYNAN ber — ro'yxatni o'zing hisoblama, CRM raqamini to'qima. Boshqa CRM hisoboti bo'lsa o'qish vositasidan haqiqiy raqam ol. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
@@ -397,6 +397,25 @@ function explicitPoofSendCall(userText,args){
   const textHit=u.includes(text);
   return chatHit&&textHit;
 }
+function hasPoofScheduleText(t){
+  const x=poofNorm(t);
+  if(isPoofCheckText(x)) return false;
+  const time=/(soat\s*)?\b([01]?\d|2[0-3])[:.\s]([0-5]\d)\b/.test(x)||/\b\d+\s*(daqiqa|minut)\w*\s*(dan\s*)?(keyin|so'ng|song)/.test(x);
+  const verb=/(yoz|yubor|jo'nat|jonat|send|напиши|отправ)/.test(x);
+  return time&&verb&&/poof|poff|telegram|chat/.test(x);
+}
+function explicitPoofScheduleCall(userText,args){
+  if(!hasPoofScheduleText(userText)) return false;
+  const u=poofNorm(userText);
+  const chat=poofNorm(args?.chat||args?.name||'').replace(/^@/,'');
+  const text=poofNorm(args?.text||args?.message||'');
+  const time=String(args?.time||args?.vaqt||'');
+  if(!chat||!text||!/\d{1,2}[:.]\d{2}/.test(time)) return false;
+  const chatHit=u.includes(chat)||chat.split(' ').some(w=>w.length>2&&u.includes(w));
+  const [hh,mm]=time.split(/[:.]/);
+  const timeHit=u.includes(hh+':'+mm)||u.includes(hh+' '+mm)||u.includes(hh+'.'+mm)||u.includes(String(Number(hh))+' '+mm);
+  return chatHit&&u.includes(text)&&timeHit;
+}
 function selectTools(messages) {
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
   const t = routingText(messages).toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
@@ -418,7 +437,8 @@ function selectTools(messages) {
     || (isPoofCheckText(t) && /xabar|poof|poff|chat|telegram/.test(t));
   if (poof && !/guruh.*bot|bot.*guruh|davomat bot/.test(t)) {
     names = ['poof_list_chats', 'poof_read_messages'];
-    if (hasExplicitPoofSendText(t)) names.push('poof_send_message');
+    if (hasPoofScheduleText(t)) names.push('poof_schedule_message');
+    else if (hasExplicitPoofSendText(t)) names.push('poof_send_message');
   }
   else if (isCrmListText(t)) { const e = crmEntityOf(t); names = ['dashboard_summary', e.tool]; }
   else   if (chart && !writeVerb && !/dars ber|davomat ber|davomat qo'y|guruh och|yangi guruh|yangi o'quvchi|yangi o'qituvchi|yangi xodim|yangi fan/.test(t)) { // "grafik qil/chiz" yozish emas; yozish niyati bo'lsa yozish shoxi ishlaydi
@@ -1249,6 +1269,10 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "CRM savolida rasm chiqmaydi. Faqat raqamli qisqa javob ber." } });
           continue;
         }
+        if (call.name === 'poof_schedule_message' && !explicitPoofScheduleCall(lastUserText, call.args)) {
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "Reja yaratilmadi: vaqt, qabul qiluvchi va matn aniq aytilmadi. Ularni so'ra, o'zingdan to'qima." } });
+          continue;
+        }
         if (call.name === 'poof_send_message' && !explicitPoofSendCall(lastUserText, call.args)) {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "Xabar yuborilmadi: foydalanuvchi aniq qabul qiluvchi va aniq matn aytmadi. Tekshirish so'rovida faqat o'qi; yuborish kerak bo'lsa qabul qiluvchi va matnni so'ra, o'zingdan test xabar to'qima." } });
           continue;
@@ -1386,4 +1410,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
+module.exports._test = { isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };

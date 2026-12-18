@@ -119,7 +119,8 @@ async function sendMessageLocal(userId, a = {}) {
   return { data: { chat: chat.title, yuborildi: true, matn: text.slice(0, 300) }, summary: `Poof "${chat.title}" ga xabar yuborildi` };
 }
 
-const LOCAL = { list: listChatsLocal, read: readMessagesLocal, send: sendMessageLocal };
+const scheduleLocal = (userId, a) => require('./poofSchedule').create(userId, a, resolveChat);
+const LOCAL = { list: listChatsLocal, read: readMessagesLocal, send: sendMessageLocal, schedule: scheduleLocal };
 async function runLocal(userId, action, args) {
   if (!LOCAL[action]) throw new Error('Noma\'lum Poof amali');
   return LOCAL[action](userId, args || {});

@@ -21,6 +21,7 @@ const { checkR2Connection } = require('./config/r2');
 const { stopSubscriptionChecker, startSubscriptionChecker } = require('./services/subscriptionChecker');
 const { startLessonNotificationCron, stopLessonNotificationCron } = require('./services/lessonCron');
 const { startPaymentScheduler, stopPaymentScheduler } = require('./services/paymentScheduler');
+const { startPoofScheduleCron, stopPoofScheduleCron } = require('./services/poofSchedule');
 const { restoreGroupWebhooks } = require('./services/startup');
 const telegramBot = require('./telegram-bot');
 
@@ -112,6 +113,7 @@ async function startServer() {
         app.listen(PORT, '0.0.0.0', () => {
             if (ENABLE_CRON) {
                 startPaymentScheduler();
+                startPoofScheduleCron();
                 startLessonNotificationCron();
                 startSubscriptionChecker();
                 restoreGroupWebhooks().catch(error =>
@@ -141,6 +143,7 @@ async function startServer() {
 async function gracefulShutdown(signal) {
     console.log(`\n${signal} qabul qilindi. Server to'xtatilmoqda...`);
     if (ENABLE_CRON) {
+        try { stopPoofScheduleCron(); } catch (error) { console.error('Poof schedule cron to\'xtatilmadi:', error.message); }
         try { stopPaymentScheduler(); } catch (error) { console.error('Payment scheduler to\'xtatilmadi:', error.message); }
         try { stopSubscriptionChecker(); } catch (error) { console.error('Subscription checker to\'xtatilmadi:', error.message); }
         try { stopLessonNotificationCron(); } catch (error) { console.error('Lesson cron to\'xtatilmadi:', error.message); }
