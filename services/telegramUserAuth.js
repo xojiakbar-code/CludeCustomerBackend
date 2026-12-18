@@ -63,6 +63,9 @@ function mapError(e) {
   if (/API_ID_INVALID|API_HASH_INVALID|API_ID_PUBLISHED_FLOOD/.test(m)) return { code: 'api_invalid', message: m };
   if (/PHONE_NUMBER_FLOOD|PHONE_PASSWORD_FLOOD|SEND_CODE_UNAVAILABLE/.test(m)) return { code: 'flood_wait', message: m };
   if (/PHONE_CODE_EMPTY/.test(m)) return { code: 'code_invalid', message: m };
+  if (/PEER_INVALID|PEER_ID_INVALID|CHAT_ID_INVALID|CHANNEL_INVALID|USER_ID_INVALID/.test(m)) return { code: 'peer_invalid', message: m };
+  if (/CHAT_WRITE_FORBIDDEN|USER_BANNED_IN_CHANNEL|CHAT_ADMIN_REQUIRED/.test(m)) return { code: 'chat_write_forbidden', message: m };
+  if (/MESSAGE_TOO_LONG/.test(m)) return { code: 'message_too_long', message: m };
   if (/SESSION_EXPIRED|AUTH_KEY_UNREGISTERED|AUTH_KEY_INVALID|USER_DEACTIVATED/.test(m)) return { code: 'session_expired', message: m };
   if (/SIGN_IN_FAILED|AUTH_RESTART/.test(m)) return { code: 'session_expired', message: m };
   if (/TIMEOUT|NETWORK|CONNECTION|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND/i.test(m)) return { code: 'telegram_unavailable', message: m };
@@ -160,4 +163,131 @@ function keyFingerprint() {
   const k = process.env.TOKEN_ENCRYPTION_KEY || '';
   return k ? crypto.createHash('sha256').update(k).digest('hex').slice(0, 8) : null;
 }
-module.exports = { apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint, hashFingerprint };
+
+// ---- Chats (dialogs / messages / send) via the linked MTProto session ----
+// Peer references are returned to the frontend as opaque encrypted tokens
+// (they carry accessHash, which must not be exposed or tampered with).
+function peerToken(inputEntity) {
+  if (!inputEntity) return null;
+  const data = { c: inputEntity.className };
+  for (const k of ['userId', 'chatId', 'channelId', 'accessHash']) {
+    if (inputEntity[k] != null) data[k] = String(inputEntity[k]);
+  }
+  if (!data.userId && !data.chatId && !data.channelId) return null;
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', sessionKey(), iv);
+  const enc = Buffer.concat([c.update(JSON.stringify(data), 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64url');
+}
+function peerFromToken(token) {
+  try {
+    const buf = Buffer.from(String(token || ''), 'base64url');
+    if (buf.length < 29) return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', sessionKey(), buf.subarray(0, 12));
+    d.setAuthTag(buf.subarray(12, 28));
+    const data = JSON.parse(Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8'));
+    const { Api, helpers } = require('telegram');
+    const big = (v) => helpers.returnBigInt(v);
+    if (data.c === 'InputPeerUser' && data.userId) return new Api.InputPeerUser({ userId: big(data.userId), accessHash: big(data.accessHash || '0') });
+    if (data.c === 'InputPeerChat' && data.chatId) return new Api.InputPeerChat({ chatId: big(data.chatId) });
+    if (data.c === 'InputPeerChannel' && data.channelId) return new Api.InputPeerChannel({ channelId: big(data.channelId), accessHash: big(data.accessHash || '0') });
+    if (data.c === 'InputPeerSelf') return new Api.InputPeerSelf();
+    return null;
+  } catch (_) { return null; }
+}
+function entityTitle(e, dialog) {
+  if (dialog && dialog.title) return dialog.title;
+  if (dialog && dialog.name) return dialog.name;
+  if (!e) return 'Telegram';
+  if (e.title) return e.title;
+  const n = [e.firstName, e.lastName].filter(Boolean).join(' ');
+  return n || (e.username ? '@' + e.username : 'Telegram');
+}
+function mediaKind(m) {
+  if (!m || !m.media) return null;
+  const c = m.media.className || '';
+  if (c === 'MessageMediaPhoto') return 'photo';
+  if (c === 'MessageMediaGeo' || c === 'MessageMediaGeoLive' || c === 'MessageMediaVenue') return 'location';
+  if (c === 'MessageMediaContact') return 'contact';
+  if (c === 'MessageMediaPoll') return 'poll';
+  if (c === 'MessageMediaDice') return 'dice';
+  if (c === 'MessageMediaWebPage') return null; // link preview, text carries it
+  if (c === 'MessageMediaDocument') {
+    const doc = m.media.document;
+    const mime = (doc && doc.mimeType) || '';
+    const attrs = (doc && doc.attributes) || [];
+    if (attrs.some(a => a.className === 'DocumentAttributeSticker')) return 'sticker';
+    if (attrs.some(a => a.className === 'DocumentAttributeAudio' && a.voice)) return 'voice';
+    if (attrs.some(a => a.className === 'DocumentAttributeAudio')) return 'audio';
+    if (mime.startsWith('video/')) return 'video';
+    if (mime.startsWith('image/')) return 'photo';
+    return 'file';
+  }
+  return 'media';
+}
+function messageOf(m) {
+  if (!m) return null;
+  const text = typeof m.message === 'string' ? m.message : '';
+  return {
+    id: m.id, date: m.date ? new Date(m.date * 1000).toISOString() : null,
+    text, out: !!m.out, media: mediaKind(m),
+    service: !!m.action,
+    senderId: m.senderId != null ? String(m.senderId) : null,
+    views: m.views || null,
+  };
+}
+async function listDialogs(session, limit) {
+  return withClient(session, async (client) => {
+    const me = await client.getMe().catch(() => null);
+    const dialogs = await client.getDialogs({ limit: Math.min(Math.max(limit || 50, 1), 100) });
+    const chats = [];
+    for (const dlg of dialogs) {
+      const e = dlg.entity;
+      const token = peerToken(dlg.inputEntity);
+      if (!token) continue;
+      const isSelf = !!(me && e && String(e.id) === String(me.id) && dlg.isUser);
+      chats.push({
+        peer: token,
+        title: isSelf ? 'Saqlangan xabarlar' : entityTitle(e, dlg),
+        username: (e && e.username) || null,
+        type: dlg.isChannel ? (e && e.megagroup ? 'group' : 'channel') : (dlg.isGroup ? 'group' : 'user'),
+        isSelf, pinned: !!dlg.pinned, archived: !!dlg.archived,
+        unread: dlg.unreadCount || 0,
+        online: !!(e && e.status && e.status.className === 'UserStatusOnline'),
+        verified: !!(e && e.verified), bot: !!(e && e.bot),
+        last: messageOf(dlg.message),
+        date: dlg.date ? new Date(dlg.date * 1000).toISOString() : null,
+      });
+    }
+    return { chats, session: client.session.save() };
+  });
+}
+async function getChatMessages(session, token, limit) {
+  const peer = peerFromToken(token);
+  if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
+  return withClient(session, async (client) => {
+    const msgs = await client.getMessages(peer, { limit: Math.min(Math.max(limit || 50, 1), 100) });
+    const list = [...msgs].map(messageOf).filter(Boolean).reverse();
+    // Resolve sender names for group chats (unique ids, best effort).
+    const ids = [...new Set(list.filter(m => !m.out && m.senderId).map(m => m.senderId))].slice(0, 30);
+    if (ids.length > 1) {
+      const names = {};
+      await Promise.all(ids.map(async (id) => {
+        try { const e = await client.getEntity(require('telegram').helpers.returnBigInt(id)); names[id] = entityTitle(e); } catch (_) {}
+      }));
+      for (const m of list) if (m.senderId && names[m.senderId]) m.senderName = names[m.senderId];
+    }
+    try { await client.markAsRead(peer); } catch (_) {}
+    return { messages: list, session: client.session.save() };
+  });
+}
+async function sendChatMessage(session, token, text) {
+  const peer = peerFromToken(token);
+  if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
+  return withClient(session, async (client) => {
+    const sent = await client.sendMessage(peer, { message: String(text) });
+    return { message: messageOf(sent), session: client.session.save() };
+  });
+}
+
+module.exports = { listDialogs, getChatMessages, sendChatMessage, peerToken, peerFromToken,  apiConfig, normalizePhone, mapError, sendCode, signInWithCode, signInWithPassword, logOut, accountOf, encryptSession, decryptSession, keyFingerprint, hashFingerprint };

@@ -1,4 +1,51 @@
 // Telegram account linking: MTProto user auth (phone -> code -> 2FA) via GramJS.
+
+// ---- Chats via linked MTProto session ----
+async function linkedSession(req, res) {
+  if (!tg.apiConfig().configured) { notConfigured(res); return null; }
+  const { s } = await getAdmin(req.userId);
+  const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
+  if (!enc) { res.status(400).json({ success: false, code: 'not_linked', message: 'not_linked' }); return null; }
+  const sess = decSession(enc);
+  if (!sess) { res.status(400).json({ success: false, code: 'session_expired', message: 'session_expired' }); return null; }
+  return { s, sess };
+}
+async function persistSession(req, s, oldSess, newSess) {
+  // GramJS may rotate DC/auth data; keep the stored session current.
+  if (!newSess || newSess === oldSess) return;
+  try {
+    const cur = { ...(s.ownerTelegramMtproto || {}), sessionEnc: tg.encryptSession(newSess) };
+    await saveKey(req.userId, 'ownerTelegramMtproto', cur);
+  } catch (_) {}
+}
+router.get('/chats', authAdminCustomer, async (req, res) => {
+  try {
+    const ctx = await linkedSession(req, res); if (!ctx) return;
+    const r = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50);
+    await persistSession(req, ctx.s, ctx.sess, r.session);
+    res.json({ success: true, chats: r.chats });
+  } catch (e) { fail(res, e, 'chats'); }
+});
+router.get('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
+  try {
+    const ctx = await linkedSession(req, res); if (!ctx) return;
+    const r = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50);
+    await persistSession(req, ctx.s, ctx.sess, r.session);
+    res.json({ success: true, messages: r.messages });
+  } catch (e) { fail(res, e, 'messages'); }
+});
+router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
+  try {
+    const text = String((req.body && req.body.text) || '').trim();
+    if (!text) return res.status(400).json({ success: false, code: 'message_empty', message: 'message_empty' });
+    if (text.length > 4096) return res.status(400).json({ success: false, code: 'message_too_long', message: 'message_too_long' });
+    const ctx = await linkedSession(req, res); if (!ctx) return;
+    const r = await tg.sendChatMessage(ctx.sess, req.params.peer, text);
+    await persistSession(req, ctx.s, ctx.sess, r.session);
+    res.json({ success: true, message: r.message });
+  } catch (e) { fail(res, e, 'send'); }
+});
+
 // Legacy bot deep-link kept at /link-code. Sessions stored AES-256-GCM encrypted
 // in telegramsettings.ownerTelegramMtproto.sessionEnc; never returned to frontend.
 const ex = require('express'); const router = ex.Router(); const crypto = require('crypto');
@@ -58,7 +105,7 @@ function notConfigured(res) {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-diag3-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
+  res.json({ success: true, version: 'tg-chats1-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -157,6 +204,53 @@ router.delete('/', authAdminCustomer, async (req, res) => {
     delete s.ownerTelegram; delete s.ownerTelegramLink; delete s.ownerTelegramMtproto; delete s.ownerTelegramPending;
     await save(req.userId, s); res.json({ success: true, linked: false });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+
+// ---- Chats via linked MTProto session ----
+async function linkedSession(req, res) {
+  if (!tg.apiConfig().configured) { notConfigured(res); return null; }
+  const { s } = await getAdmin(req.userId);
+  const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
+  if (!enc) { res.status(400).json({ success: false, code: 'not_linked', message: 'not_linked' }); return null; }
+  const sess = decSession(enc);
+  if (!sess) { res.status(400).json({ success: false, code: 'session_expired', message: 'session_expired' }); return null; }
+  return { s, sess };
+}
+async function persistSession(req, s, oldSess, newSess) {
+  // GramJS may rotate DC/auth data; keep the stored session current.
+  if (!newSess || newSess === oldSess) return;
+  try {
+    const cur = { ...(s.ownerTelegramMtproto || {}), sessionEnc: tg.encryptSession(newSess) };
+    await saveKey(req.userId, 'ownerTelegramMtproto', cur);
+  } catch (_) {}
+}
+router.get('/chats', authAdminCustomer, async (req, res) => {
+  try {
+    const ctx = await linkedSession(req, res); if (!ctx) return;
+    const r = await tg.listDialogs(ctx.sess, Number(req.query.limit) || 50);
+    await persistSession(req, ctx.s, ctx.sess, r.session);
+    res.json({ success: true, chats: r.chats });
+  } catch (e) { fail(res, e, 'chats'); }
+});
+router.get('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
+  try {
+    const ctx = await linkedSession(req, res); if (!ctx) return;
+    const r = await tg.getChatMessages(ctx.sess, req.params.peer, Number(req.query.limit) || 50);
+    await persistSession(req, ctx.s, ctx.sess, r.session);
+    res.json({ success: true, messages: r.messages });
+  } catch (e) { fail(res, e, 'messages'); }
+});
+router.post('/chats/:peer/messages', authAdminCustomer, async (req, res) => {
+  try {
+    const text = String((req.body && req.body.text) || '').trim();
+    if (!text) return res.status(400).json({ success: false, code: 'message_empty', message: 'message_empty' });
+    if (text.length > 4096) return res.status(400).json({ success: false, code: 'message_too_long', message: 'message_too_long' });
+    const ctx = await linkedSession(req, res); if (!ctx) return;
+    const r = await tg.sendChatMessage(ctx.sess, req.params.peer, text);
+    await persistSession(req, ctx.s, ctx.sess, r.session);
+    res.json({ success: true, message: r.message });
+  } catch (e) { fail(res, e, 'send'); }
 });
 
 // Legacy bot deep-link (kept; panel now uses phone/code above).

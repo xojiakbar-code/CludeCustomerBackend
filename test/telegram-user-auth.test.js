@@ -15,3 +15,13 @@ test('mapError', () => {
   assert.equal(tg.mapError(new Error('SESSION_PASSWORD_NEEDED')).code, 'password_needed');
   assert.equal(tg.mapError(new Error('FLOOD_WAIT_42')).seconds, 42);
 });
+test('peer token roundtrip + tamper', () => {
+  process.env.TELEGRAM_API_ID = '123'; process.env.TELEGRAM_API_HASH = 'a'.repeat(32);
+  const { Api, helpers } = require('telegram');
+  const p = new Api.InputPeerChannel({ channelId: helpers.returnBigInt('444'), accessHash: helpers.returnBigInt('555') });
+  const back = tg.peerFromToken(tg.peerToken(p));
+  assert.equal(back.className, 'InputPeerChannel');
+  assert.equal(String(back.channelId), '444'); assert.equal(String(back.accessHash), '555');
+  assert.equal(tg.peerFromToken('tampered'), null);
+  assert.equal(tg.mapError(new Error('CHAT_WRITE_FORBIDDEN')).code, 'chat_write_forbidden');
+});
