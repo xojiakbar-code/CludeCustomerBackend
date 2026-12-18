@@ -75,7 +75,8 @@ async function create(userId, args = {}, resolveChat) {
 async function notifyLuna(userId, item) {
   if (!item.lunaChatId || item.lunaNotifiedAt) return;
   const text = `Xabar yuborildi: "${item.chat}" chatiga "${item.text}"`;
-  await require('./aiChats').appendAssistant(userId, item.lunaChatId, text, { poofScheduleId: item.id });
+  const ok = await require('./aiChats').appendAssistant(userId, item.lunaChatId, text, { poofScheduleId: item.id });
+  if (!ok) throw new Error('Luna chatiga yozilmadi');
   item.lunaNotifiedAt = new Date().toISOString();
 }
 let ticking = false;

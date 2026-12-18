@@ -96,7 +96,7 @@ router.use(async (req, res, next) => {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-poof-luna2-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
+  res.json({ success: true, version: 'tg-poof-luna3-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 

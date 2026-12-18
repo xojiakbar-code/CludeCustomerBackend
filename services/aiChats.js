@@ -116,6 +116,14 @@ async function saveChat(userId, { id, title, display, messages }) {
     chat = { id: crypto.randomUUID(), createdAt: nowIso() };
     store.chats.unshift(chat);
   }
+  // Server qo'shgan yozuvlar (masalan Poof "Xabar yuborildi") frontendning
+  // eski nusxasi PUT qilganda o'chib ketmasin — yetishmayotganini qayta qo'shamiz.
+  const keep = (chat.display || []).filter(d => d.poofScheduleId && !display.some(x => x.poofScheduleId === d.poofScheduleId));
+  if (keep.length) {
+    display = [...display, ...keep].slice(-80);
+    for (const d of keep) if (d.answer && !messages.some(m => m.role === 'assistant' && m.content === d.answer)) messages.push({ role: 'assistant', content: d.answer });
+    messages = messages.slice(-40);
+  }
   chat.title = chatTitle; chat.display = display; chat.messages = messages; chat.updatedAt = nowIso();
   store.chats.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   await writeJsonStore(userId, store);
@@ -132,7 +140,8 @@ async function appendAssistant(userId, chatId, text, meta = {}) {
   const messages = Array.isArray(chat.messages) ? chat.messages : [];
   messages.push({ role: 'assistant', content: text });
   await saveChat(userId, { id: chat.id, title: chat.title, display, messages });
-  return true;
+  const back = await getChat(userId, chat.id);
+  return !!(back && (back.display || []).some(d => meta.poofScheduleId ? d.poofScheduleId === meta.poofScheduleId : d.answer === text));
 }
 
 async function renameChat(userId, chatId, title) {
