@@ -43,6 +43,7 @@ router.use('/api/settings', require('./settings'));
 router.use('/api/ai', require('./ai'));
 
 // Telegram webhook (POST only)
+router.use('/api/telegram-account', require('./telegram-account'));
 router.use('/api/telegram/webhook', require('./telegram-webhook'));
 
 module.exports = router;

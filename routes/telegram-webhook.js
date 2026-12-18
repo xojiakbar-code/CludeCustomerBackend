@@ -110,6 +110,27 @@ router.post('/:token', async (req, res) => {
         const user = await findTgUser(chatIdStr);
         const state = user ? user.state : 'new';
 
+
+        // Owner account deep-link: /start link_CODE
+        if (text && /^\/start link_[A-Za-z0-9_-]+$/.test(text.trim())) {
+            const code=text.trim().slice('/start link_'.length);
+            const hash=require('crypto').createHash('sha256').update(code).digest('hex');
+            const {data:admins}=await supabase.from('admincustomers').select('*').limit(1000);
+            let done=false;
+            for(const admin of (admins||[])){
+              let s=pick(admin,'telegramsettings','telegramSettings')||{}; if(typeof s==='string'){try{s=JSON.parse(s)||{}}catch{s={}}}
+              const p=s.ownerTelegramLink;
+              if(p&&p.hash===hash&&new Date(p.expiresAt)>new Date()){
+                s.ownerTelegram={telegramId:chatIdStr,username:msg.from?.username||null,firstName:msg.from?.first_name||'',lastName:msg.from?.last_name||'',linkedAt:new Date().toISOString()};
+                delete s.ownerTelegramLink;
+                await supabase.from('admincustomers').update({telegramsettings:s,updatedat:new Date().toISOString()}).eq('id',String(rowId(admin)));
+                done=true;break;
+              }
+            }
+            await bot.sendMessage(chatId,done?'✅ Telegram akkauntingiz CludeCRM ga muvaffaqiyatli bog\'landi.':'❌ Havola eskirgan yoki noto\'g\'ri. CludeCRM Telegram panelidan yangi havola oling.',removeKb);
+            return;
+        }
+
         // ───────── /start ─────────
         if (text === '/start') {
             const { data: allTg } = await supabase.from('telegramusers').select('*').limit(1000);
