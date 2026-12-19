@@ -37,6 +37,7 @@ router.use('/api/debts', require('./debts'));
 router.use('/api/subjects', require('./subjects'));
 router.use('/api/lesson-notifications', require('./lesson-notifications'));
 router.use('/api/notifications', require('./notifications'));
+router.use('/api/qr', require('./qr'));
 
 // Bot sozlamalari (/api/settings/teacher-bot, /api/settings/staff-bot)
 router.use('/api/settings', require('./settings'));
