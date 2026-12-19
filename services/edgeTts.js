@@ -13,6 +13,14 @@ const VOICES = {
   ru: 'ru-RU-SvetlanaNeural',
   en: 'en-US-AriaNeural'
 };
+// Birinchi (salom) videodagi ovozga yaqinlashtirish: yosh ayol ovozi,
+// o'rtacha balandlik ~250 Hz, jonliroq sur'at. Madina ovozi pastroq
+// bo'lgani uchun pitch ko'tariladi, sur'at biroz tezlashtiriladi.
+const PROSODY = {
+  uz: { pitch: '+35Hz', rate: '+4%', volume: '+12%' },
+  ru: { pitch: '+25Hz', rate: '+2%', volume: '+10%' },
+  en: { pitch: '+25Hz', rate: '+2%', volume: '+10%' }
+};
 
 function secMsGec() {
   let ticks = Math.floor(Date.now() / 1000) + 11644473600;
@@ -27,7 +35,7 @@ function escapeXml(text) {
     .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
-function synthesizeOnce(text, voice, lang, timeoutMs) {
+function synthesizeOnce(text, voice, lang, timeoutMs, prosody) {
   return new Promise((resolve, reject) => {
     const connId = crypto.randomUUID().replace(/-/g, '');
     const url = WSS_URL +
@@ -60,7 +68,7 @@ function synthesizeOnce(text, voice, lang, timeoutMs) {
       ws.send('X-Timestamp:' + ts + '\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n' +
         '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}');
       const ssml = '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="' + lang + '">' +
-        '<voice name="' + voice + '"><prosody pitch="+0Hz" rate="+0%" volume="+0%">' +
+        '<voice name="' + voice + '"><prosody pitch="' + prosody.pitch + '" rate="' + prosody.rate + '" volume="' + prosody.volume + '">' +
         escapeXml(text) + '</prosody></voice></speak>';
       ws.send('X-RequestId:' + connId + '\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:' + ts + 'Z\r\nPath:ssml\r\n\r\n' + ssml);
     });
@@ -89,10 +97,10 @@ async function synthesize(text, langCode) {
   const voice = VOICES[code];
   const xmlLang = code === 'uz' ? 'uz-UZ' : code === 'ru' ? 'ru-RU' : 'en-US';
   try {
-    return await synthesizeOnce(text, voice, xmlLang, 20000);
+    return await synthesizeOnce(text, voice, xmlLang, 20000, PROSODY[code]);
   } catch (e) {
     // Bir marta qayta urinish — vaqtinchalik uzilishlar ko'p bo'ladi
-    return synthesizeOnce(text, voice, xmlLang, 20000);
+    return synthesizeOnce(text, voice, xmlLang, 20000, PROSODY[code]);
   }
 }
 
@@ -125,4 +133,4 @@ async function googleFallback(text, langCode) {
   return buf;
 }
 
-module.exports = { synthesize, googleFallback, VOICES };
+module.exports = { synthesize, googleFallback, VOICES, PROSODY };

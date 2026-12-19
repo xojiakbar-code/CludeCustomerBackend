@@ -354,6 +354,18 @@ function isTrivialAnswer(text) {
   const s = String(text || '').trim().replace(/[’‘`ʻʼ]/g, "'");
   return !s || /^(tayyor|done|ok|okay|ha|bajarildi|bo'ldi)[\s.!]*$/i.test(s);
 }
+// Oddiy ta'rif savoli ("AI nima?") internet/model kutmasin: tayyor javob
+// darhol chiqadi (web qidiruv sekin edi va ba'zan "To'xtab qoldi" bo'lardi).
+function localDefinitionAnswer(text) {
+  const t = String(text || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'").replace(/\s+/g, ' ').trim();
+  const aiTerm = "(ai|sun'iy intellekt|suniy intellekt|artificial intelligence|искусственный интеллект|ии)";
+  const ask = "(nima|nimaligini|degani nima|degani|tushuntir|ayt|aytib ber|what is|what's|что такое|это что)";
+  if (!new RegExp('^' + ask + '\\s+' + aiTerm + '[\\s?!.]*$').test(t)
+    && !new RegExp('^' + aiTerm + '\\s+' + ask + '([\\s?!.]|\\s+(ayt|tushuntir|aytib ber)[\\s?!.]*$|$)').test(t)) return null;
+  if (/[\u0400-\u04FF]/.test(t)) return 'ИИ (искусственный интеллект) — это способность компьютерной программы учиться на данных, понимать текст и изображения, отвечать на вопросы и выполнять задачи. Он не думает как человек: находит закономерности в данных и даёт наиболее вероятный ответ. А я — Луна, ИИ-помощник внутри этой CRM.';
+  if (/what/.test(t)) return 'AI (artificial intelligence) is a computer program\'s ability to learn from data, understand text and images, answer questions and carry out tasks. It does not think like a human: it finds patterns in data and gives the most likely answer. And I am Luna, the AI assistant inside this CRM.';
+  return "AI (sun'iy intellekt) — kompyuter dasturining ma'lumotlardan o'rganish, matn va rasmlarni tushunish, savollarga javob berish va vazifalarni bajarish qobiliyati. U inson kabi o'ylamaydi: ma'lumotlardagi naqshlarni topib, eng ehtimoliy javobni beradi. Men esa Luna — shu CRM ichidagi AI yordamchiman.";
+}
 // "Davom ettirish" o'rami: asl vazifani ajratamiz — qidiruv/javob tili
 // o'ram matnidan emas, ASL savoldan olinadi (mark zuck: butun o'ram
 // qidirilib, ruscha javob chiqib ketardi).
@@ -1037,6 +1049,17 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         return res.end();
       }
     }
+    // "AI nima?" kabi oddiy ta'rif: web/model yo'q, javob darhol (tez).
+    if (!executed.length && lastMsg?.role === 'user') {
+      const rawQ = String(lastMsg.content || '');
+      const defText = localDefinitionAnswer(unwrapContinue(rawQ) || rawQ);
+      if (defText) {
+        for (let i = 0; i < defText.length; i += 40) { send({ type: 'text', delta: defText.slice(i, i + 40) }); await sleep(8); }
+        messages.push({ role: 'assistant', content: defText });
+        send({ type: 'done', messages, executed });
+        return res.end();
+      }
+    }
     const { s } = await getSettings(req.userId);
     const ai = aiOf(s);
     if (!ai?.keyEnc) { send({ type: 'error', message: 'AI ulanmagan. Sozlamalar tugmasidan API kalit kiriting.', executed }); return res.end(); }
@@ -1519,4 +1542,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { isPoofText, poofCardDescription, isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
+module.exports._test = { isPoofText, poofCardDescription, isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, localDefinitionAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };

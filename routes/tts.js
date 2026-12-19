@@ -5,15 +5,15 @@ const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
 const { authAdminCustomer } = require('../middleware/auth');
-const { synthesize, googleFallback, VOICES } = require('../services/edgeTts');
+const { synthesize, googleFallback, VOICES, PROSODY } = require('../services/edgeTts');
 
-const VERSION = 'luna-tts1-20261219';
+const VERSION = 'luna-tts2-20261219';
 const cache = new Map(); // hash -> Buffer (eng ko'pi 100 ta)
 const CACHE_MAX = 100;
 
 router.get('/diag', (req, res) => {
   res.set('X-TTS-Version', VERSION);
-  res.json({ success: true, version: VERSION, voices: VOICES });
+  res.json({ success: true, version: VERSION, voices: VOICES, prosody: PROSODY });
 });
 
 router.post('/', authAdminCustomer, async (req, res) => {
@@ -23,7 +23,7 @@ router.post('/', authAdminCustomer, async (req, res) => {
     const lang = ['uz', 'ru', 'en'].includes(req.body && req.body.lang) ? req.body.lang : 'uz';
     if (!text) return res.status(400).json({ success: false, message: 'Matn yo\'q' });
 
-    const key = crypto.createHash('sha256').update(lang + '|' + text).digest('hex');
+    const key = crypto.createHash('sha256').update(VERSION + '|' + lang + '|' + text).digest('hex');
     let buf = cache.get(key);
     let source = 'cache';
     if (!buf) {
