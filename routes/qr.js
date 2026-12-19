@@ -136,6 +136,7 @@ router.post('/checkin/:token', authAdminCustomer, async (req, res) => {
         if (Number(p.ver) !== await qrVer(p.adminId)) return res.status(404).json({ success: false, message: 'QR yangilangan' });
         const info = await studentInfo(p.adminId, p.studentId);
         if (!info) return res.status(404).json({ success: false, message: "O'quvchi topilmadi" });
+        if (info.student.status && info.student.status !== 'active') return res.json({ success: true, marked: false, reason: 'inactive', ...info });
         if (!info.hasLessonToday) return res.json({ success: true, marked: false, reason: 'no_lesson', ...info });
         if (info.attendance) return res.json({ success: true, marked: false, reason: 'already', ...info });
         const lock = await findLock(req.userId, info.date, 'students');
