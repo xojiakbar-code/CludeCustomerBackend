@@ -9,7 +9,8 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { decryptToken } = require('../utils/tokenHelpers');
 
-const VERSION = 'luna-stt1-20261219';
+const VERSION = 'luna-stt2-20261219';
+let lastStt = null;
 const MAX_BYTES = 4 * 1024 * 1024;
 
 async function providerKeys(userId) {
@@ -87,7 +88,7 @@ async function geminiStt(key, savedModel, buf, mime, lang) {
 
 router.get('/diag', (req, res) => {
   res.set('X-STT-Version', VERSION);
-  res.json({ success: true, version: VERSION });
+  res.json({ success: true, version: VERSION, last: lastStt });
 });
 
 router.post('/', authAdminCustomer, async (req, res) => {
@@ -105,16 +106,18 @@ router.post('/', authAdminCustomer, async (req, res) => {
     if (keys.groq) attempts.push(['groq', () => whisperCompat('https://api.groq.com/openai/v1/audio/transcriptions', keys.groq.key, 'whisper-large-v3-turbo', buf, mime, lang)]);
     if (keys.gemini) attempts.push(['gemini', () => geminiStt(keys.gemini.key, keys.gemini.model, buf, mime, lang)]);
     if (keys.openai) attempts.push(['openai', () => whisperCompat('https://api.openai.com/v1/audio/transcriptions', keys.openai.key, 'gpt-4o-mini-transcribe', buf, mime, lang)]);
-    if (!attempts.length) return res.status(400).json({ success: false, message: 'STT uchun AI kalit ulanmagan', code: 'no_key' });
+    console.log('STT request bytes='+buf.length+' mime='+mime+' lang='+lang+' providers='+attempts.map(a=>a[0]).join(','));
+    if (!attempts.length) { lastStt={at:new Date().toISOString(),ok:false,code:'no_key',bytes:buf.length,mime,lang}; return res.status(400).json({ success: false, message: 'STT uchun AI kalit ulanmagan', code: 'no_key' }); }
 
     let lastErr = null;
     for (const [name, fn] of attempts) {
       try {
         const text = await fn();
+        lastStt={at:new Date().toISOString(),ok:true,source:name,chars:text.length,bytes:buf.length,mime,lang}; console.log('STT ok source='+name+' chars='+text.length);
         return res.json({ success: true, text, source: name, version: VERSION });
       } catch (e) {
         lastErr = e;
-        console.error('STT ' + name + ' xato:', e.message);
+        lastStt={at:new Date().toISOString(),ok:false,source:name,error:String(e.message||e).slice(0,220),bytes:buf.length,mime,lang}; console.error('STT ' + name + ' xato:', e.message);
       }
     }
     return res.status(502).json({ success: false, message: 'Ovoz matnga aylanmadi', error: lastErr && lastErr.message });
