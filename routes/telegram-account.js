@@ -96,7 +96,7 @@ router.use(async (req, res, next) => {
 // (Render / Abasthan / LB) actually sees the Telegram API env vars.
 router.get('/diag', (req, res) => {
   const c = tg.apiConfig();
-  res.json({ success: true, version: 'tg-poof-luna3-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
+  res.json({ success: true, version: 'tg-poof-audit3-20261218', configured: c.configured, apiId: c.configured ? c.apiId : null, encKeyFp: tg.keyFingerprint(), hashFp: tg.hashFingerprint(), primary: tgPrimary.isPrimaryRequest(req), hostKind: tgPrimary.hostKind(), ...c.diag });
 });
 router.get('/', authAdminCustomer, async (req, res) => { try { const { s } = await getAdmin(req.userId); res.json({ success: true, ...status(s) }); } catch (e) { res.status(500).json({ success: false, message: e.message }); } });
 
@@ -122,6 +122,7 @@ async function finishLink(req, res, session, account) {
   s.ownerTelegramMtproto = { sessionEnc: tg.encryptSession(session), ...account, linkedAt };
   s.ownerTelegram = { telegramId: account.telegramId, username: account.username, firstName: account.firstName, lastName: account.lastName, linkedAt };
   delete s.ownerTelegramPending; delete s.ownerTelegramLink;
+  try { require('../services/poofChats').clearCache(req.userId); } catch (_) {}
   await save(req.userId, s);
   res.json({ success: true, linked: true, method: 'mtproto', account: { ...account, phone: maskPhone(account.phone), linkedAt } });
 }
@@ -193,6 +194,7 @@ router.delete('/', authAdminCustomer, async (req, res) => {
     const enc = s.ownerTelegramMtproto && s.ownerTelegramMtproto.sessionEnc;
     if (enc && tg.apiConfig().configured) { try { await tg.logOut(decSession(enc)); } catch (_) {} }
     delete s.ownerTelegram; delete s.ownerTelegramLink; delete s.ownerTelegramMtproto; delete s.ownerTelegramPending;
+    try { require('../services/poofChats').clearCache(req.userId); } catch (_) {}
     for (const k of [...tgCache.keys()]) if (k.includes(':' + req.userId)) tgCache.delete(k);
     await save(req.userId, s); res.json({ success: true, linked: false });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }

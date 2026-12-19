@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'poof-fast1-20261218',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'poof-audit3-20261218',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -268,7 +268,7 @@ const SYSTEM = `Sen Luna — CludeCRM ichidagi AI yordamchisan (o'quv markazi: o
 - Joy nomlarini so'zma-so'z tarjima qilma: Bog'ishamol — Andijondagi joy nomi (Bobur bog'i), "shamol chini" (wind chime) emas. Atoqli otlarni aslida qoldir, rasm qidirishda joy kontekstini qo'sh (masalan: Andijon Bog'ishamol Bobur bog'i choynak haykali).
 - "Davom ettir" deyilsa bajarilganlarni qayta bajarmasdan qolganni tugat.
 - CRM amali (davomat belgilash, guruh/o'quvchi/o'qituvchi/xodim/fan yaratish, to'lov yozish, tahrirlash, o'chirish) HECH QACHON "imkonsiz" emas: yozish vositalaring bor (mark_attendance, add_group, add_student, add_teacher, add_staff, add_subject, add_payment, edit_payment, edit_record, delete_record). "Vosita yo'q", "faqat o'qiy olaman", "CRM interfeysi orqali o'zingiz bajaring" deb HECH QACHON yozma — kerakli vositani chaqir, tasdiq kartasi o'zi chiqadi. "Dars berish/davomat berish" = mark_attendance, "guruh ochish" = add_group.
-- Poof (bog'langan akkaunt chatlari): tekshirish/o'qish so'ralsa (kimdir yozdimi, o'qilmagan bormi, chatlarni ko'rsat) FAQAT poof_list_chats / poof_read_messages ishlat — HECH QACHON xabar yuborma, test xabar ham yuborma. poof_send_message faqat foydalanuvchi aniq qabul qiluvchini VA aniq xabar matnini aytganda chaqiriladi (masalan: Onamga 'salom' deb yubor); qabul qiluvchi yoki matn aytilmasa so'ra, o'zingdan matn to'qima. Agar foydalanuvchi VAQT aytsa (soat 22:47 da, ertaga 9:00 da) poof_schedule_message ishlat — xabar o'sha vaqtda avtomatik boradi, hozir yuborma. Tasdiq kartasi o'zi chiqadi. Poof bog'lanmagan bo'lsa xato matnidagi ko'rsatmani ayt.
+- Poof (bog'langan akkaunt chatlari): tekshirish/o'qish so'ralsa (kimdir yozdimi, o'qilmagan bormi, chatlarni ko'rsat) FAQAT poof_list_chats / poof_read_messages ishlat — HECH QACHON xabar yuborma, test xabar ham yuborma. poof_send_message faqat foydalanuvchi aniq qabul qiluvchini VA aniq xabar matnini aytganda chaqiriladi (masalan: Onamga 'salom' deb yubor); qabul qiluvchi yoki matn aytilmasa so'ra, o'zingdan matn to'qima. Agar foydalanuvchi VAQT aytsa (soat 22:47 da, ertaga 9:00 da) poof_schedule_message ishlat — xabar o'sha vaqtda avtomatik boradi, hozir yuborma. Tasdiq kartasi o'zi chiqadi. Poof bog'lanmagan bo'lsa xato matnidagi ko'rsatmani ayt. poof_read_messages chatni o'qilgan deb belgilamaydi — buni javobda ayt.
 - Foydalanuvchi uzun kod qo'ysa u fayl bo'lib keladi ([Qo'yilgan fayl: App.jsx ...] + kod bloki): fayl mazmunini o'qib, savolga o'sha kod bo'yicha javob ber, xato bo'lsa tuzatilgan variantini to'liq yoz. Kod uchun web_search kerak emas.
 - Kod so'ralsa kodni OXIRIGACHA, kesmasdan yoz: har fayl alohida kod bloki, birinchi qatorda til va fayl nomi (masalan jsx:src/App.jsx, css:src/App.css). Yarim qoldirma; uzun bo'lsa ham to'liq yoz.
 - Statistika, taqqoslash, trend yoki ulush so'ralsa make_chart bilan GRAFIK chiz (line=vaqt/trend, bar=taqqoslash, pie/donut=ulush %). CRM grafigi (to'lov usullari ulushi, oylik daromad/zarar, guruhlar to'lishi, davomat foizi) bo'lsa chart_data chaqir va qaytgan type/title/labels/series/unitni make_chartga AYNAN ber — ro'yxatni o'zing hisoblama, CRM raqamini to'qima. Boshqa CRM hisoboti bo'lsa o'qish vositasidan haqiqiy raqam ol. Umumiy bilim statistikasi (masalan aholi) bo'lsa bilgan ma'lumotingni grafik qil va manba nomini matnda yoz (masalan: Worldometer/UN). Grafikdan keyin qisqa xulosa yoz, hamma raqamni jadval qilib takrorlama.
@@ -443,6 +443,17 @@ function parsePoofScheduleRequest(userText){
   else if(/ertaga|tomorrow|завтра/i.test(raw)) out.day='ertaga';
   return out;
 }
+// Poof so'rovi faktik qidiruvga adashmasin: "Onam Poofda nima yozdi?"dagi
+// "nima/kim/nechta" factualQ/groundingni yoqib, 15s deadline + web qidiruv
+// bilan Poofni chetlab o'tardi.
+function isPoofText(t){
+  const x=poofNorm(t);
+  const hit=/poof|poff|telegram|chatlarim|chatlar|chatdagi|chatda|chatga|chatni|chatim|yozishmalar|o'qilmagan|oqilmagan|unread|переписк|чаты|чат[аеу]|chats?\b/.test(x)
+    || (isPoofCheckText(x) && /xabar|poof|poff|chat|telegram/.test(x));
+  if(!hit) return false;
+  if(/poof|poff/.test(x)) return true;
+  return !/guruh.*bot|bot.*guruh|davomat bot|telegram.*davomat|davomat.*telegram/.test(x);
+}
 function selectTools(messages) {
   // Apostrof variantlari (’, `, ʻ) bir xil ko'rinishga keltiriladi — "o'quvchi" har yozuvda topiladi
   const t = routingText(messages).toLowerCase().replace(/[’‘`ʻʼ]/g, "'").trim();
@@ -460,9 +471,7 @@ function selectTools(messages) {
   const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
   const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars|должник|отч[её]т|доход|расход|прибыл|посещаем|оплат|список|ученик|учител|сотрудник|групп|предмет|уведомлен|debtors?|reports?|income|expenses?|profit|attendance|payments?|students?|teachers?|staff|groups?|subjects?|notifications?/.test(t);
   let names;
-  const poof = /poof|poff|telegram|chatlarim|chatlar|chatdagi|chatda|chatga|chatni|yozishmalar|o'qilmagan|oqilmagan|unread|переписк|чаты|чат[аеу]|chats?\b/.test(t)
-    || (isPoofCheckText(t) && /xabar|poof|poff|chat|telegram/.test(t));
-  if (poof && !/guruh.*bot|bot.*guruh|davomat bot/.test(t)) {
+  if (isPoofText(t)) {
     names = ['poof_list_chats', 'poof_read_messages'];
     if (hasPoofScheduleText(t)) names.push('poof_schedule_message');
     else if (hasExplicitPoofSendText(t)) names.push('poof_send_message');
@@ -547,6 +556,14 @@ function trimMessages(messages, provider) {
   const userCap = groq ? 16000 : 60000; // Groq bepul TPM 8000 — katta kod o'rtadan qisqaradi
   const current = messages.slice(lastUser).map(m => {
     // Groq: har vosita natijasi maks 700 belgi (agregatlar shunga sig'adigan qilib yasalgan)
+    if (m.role === 'tool' && String(m.name || '').startsWith('poof_')) {
+      // Poof natijasi 700 belgiga boshidan kesilsa model faqat eng eski
+      // xabarlarni / birinchi chatlarni ko'radi (xabarlar eski->yangi tartibda).
+      // Kattaroq limit + o'rtadan kesish: oxirgi xabar doim saqlanadi.
+      const str = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+      const cap = groq ? 2400 : 6000;
+      return { ...m, content: str.length <= cap ? m.content : { qisqartirildi: capMiddle(str, cap) } };
+    }
     if (m.role === 'tool') return { ...m, content: truncVal(m.content, groq ? 700 : m.name === 'web_search' ? 1900 : m.name === 'fetch_page' ? 3100 : 1000) };
     if (m.role === 'assistant') return { ...m, content: String(m.content || '').slice(0, groq ? 400 : 600) };
     if (m.role === 'user') return { ...m, content: capMiddle(m.content, userCap) };
@@ -989,6 +1006,18 @@ async function factualImages(question, answerText, deadline, messages, earlyImgS
 
 function extractiveAnswer(messages, question, lang) { const d = extractiveAnswerDetailed(messages, question, lang); return d && d.langOk !== false ? d.text : null; }
 
+// Tasdiq kartasida model yozgan taxminiy nom emas, haqiqiy chat nomi chiqsin:
+// "Ali" deb yozilib "Alisher"ga ketadigan holat tasdiqdan oldin ko'rinsin.
+async function poofCardDescription(userId, name, args) {
+  const a = normalizeToolArgs(name, { ...(args || {}) });
+  let description = describeAction(name, a);
+  const resolved = await require('../services/poofChats').resolveTitle(userId, a.chat);
+  if (resolved && resolved.title && resolved.title !== a.chat)
+    description = description.replace(`"${a.chat || '?'}"`, `"${resolved.title}"${resolved.username ? ' (' + resolved.username + ')' : ''}`);
+  else if (!resolved)
+    description += ' (diqqat: chat aniq topilmadi — tasdiqlasangiz xato chiqishi mumkin)';
+  return description;
+}
 async function runTurn(req, res, messages, existingSend, executed = [], opts = {}) {
   const send = existingSend || streamer(res);
   try {
@@ -1002,7 +1031,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         const tool = toolByName.poof_schedule_message;
         const callId = 'poof-schedule-' + Date.now();
         messages.push({ role: 'assistant', content: '', toolCalls: [{ id: callId, name: 'poof_schedule_message', args }] });
-        const action = { tool: 'poof_schedule_message', icon: tool.icon || 'clock', label: tool.label, source: tool.source || 'Poof', description: describeAction('poof_schedule_message', args), args, danger: false, toolCallId: callId };
+        const action = { tool: 'poof_schedule_message', icon: tool.icon || 'clock', label: tool.label, source: tool.source || 'Poof', description: await poofCardDescription(req.userId, 'poof_schedule_message', args), args, danger: false, toolCallId: callId };
         send({ type: 'confirm_request', actions: [action], tool: action.tool, icon: action.icon, label: action.label, source: action.source, description: action.description, danger: false, token: signAction(req.userId, '__batch', { actions: [{ name: 'poof_schedule_message', args, toolCallId: callId }] }), toolCallId: callId, messages, executed });
         send({ type: 'awaiting_confirm' });
         return res.end();
@@ -1020,7 +1049,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const lastUserText = continueOriginal || rawLastUserText;
     const factualLang = factualLangOf(lastUserText, req.body?.lang);
     let tools = selectTools(messages);
-    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !isCrmText(lastUserText))
+    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !isCrmText(lastUserText) && !isPoofText(lastUserText))
       tools = TOOLS.filter(x => ['web_search', 'fetch_page'].includes(x.name)).map(compactTool);
     const maxTokens = maxTokensFor(provider, messages);
     let lastUserIdx = -1; messages.forEach((m, i) => { if (m.role === 'user') lastUserIdx = i; });
@@ -1036,12 +1065,13 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     // manba kelmasa oddiy web_search oqimiga tushamiz.
     const toolNames0 = tools.map(x => x.name);
     const lt0 = lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
-    const useGrounding = provider === 'gemini' && (isFactualText(lt0) || lastUserText.includes('?'))
+    const poofQ = isPoofText(lt0);
+    const useGrounding = provider === 'gemini' && !poofQ && (isFactualText(lt0) || lastUserText.includes('?'))
       && !/qarz|hisobot|daromad|davomat|to'lov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm|kod|code|qo'sh|o'chir|tahrir/.test(lt0)
       && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
     let groundingTried = false, groundedSources = [], serverSearched = false, factualSources = [], factualEarlyImages = null, factualExtrasSent = false;
     const crmQ = isCrmText(lastUserText);
-    const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !crmQ;
+    const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !crmQ && !poofQ;
     // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
     const turnStart = Date.now();
     const turnDeadline = factualQ ? turnStart + 15000 : null; // qattiq budjet 15s
@@ -1371,10 +1401,14 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
       }
       if (writes.length) {
         // Bir nechta yozish — bitta tasdiqlash kartasi
-        const actions = writes.map(call => {
+        const actions = [];
+        for (const call of writes) {
           const tool = toolByName[call.name];
-          return { tool: call.name, icon: tool.icon || 'pen-line', label: tool.label, source: tool.source, description: describeAction(call.name, call.args), args: call.args, danger: !!tool.danger, toolCallId: call.id };
-        });
+          const description = (call.name === 'poof_send_message' || call.name === 'poof_schedule_message')
+            ? await poofCardDescription(req.userId, call.name, call.args)
+            : describeAction(call.name, call.args);
+          actions.push({ tool: call.name, icon: tool.icon || 'pen-line', label: tool.label, source: tool.source, description, args: call.args, danger: !!tool.danger, toolCallId: call.id });
+        }
         dropInjected();
         send({
           type: 'confirm_request', actions,
@@ -1485,4 +1519,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
+module.exports._test = { isPoofText, poofCardDescription, isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };

@@ -358,7 +358,7 @@ async function listDialogs(session, limit, uid) {
     return { chats, session: client.session.save() };
   }, false, uid);
 }
-async function getChatMessages(session, token, limit, uid) {
+async function getChatMessages(session, token, limit, uid, opts = {}) {
   const peer = peerFromToken(token);
   if (!peer) { const e = new Error('PEER_INVALID'); e.code = 'peer_invalid'; throw e; }
   return withPooledClient(session, async (client) => {
@@ -373,7 +373,7 @@ async function getChatMessages(session, token, limit, uid) {
       }));
       for (const m of list) if (m.senderId && names[m.senderId]) m.senderName = names[m.senderId];
     }
-    client.markAsRead(peer).catch(() => {});
+    if (opts.markRead !== false) client.markAsRead(peer).catch(() => {});
     return { messages: list, session: client.session.save() };
   }, false, uid);
 }

@@ -14,7 +14,7 @@ const MEDIA_UZ = { photo: '[Rasm]', video: '[Video]', voice: '[Ovozli xabar]', a
 const lastText = m => {
   if (!m) return '';
   const t = String(m.text || '').replace(/\s+/g, ' ').trim();
-  return (t || MEDIA_UZ[m.media] || (m.service ? '[Xizmat xabari]' : '')).slice(0, 140);
+  return (t || MEDIA_UZ[m.media] || (m.service ? '[Xizmat xabari]' : '')).slice(0, 90);
 };
 
 function internalSecret() {
@@ -22,6 +22,7 @@ function internalSecret() {
   return crypto.createHash('sha256').update('clude-poof-internal:' + apiId + ':' + apiHash).digest('hex');
 }
 function checkInternalSecret(given) {
+  if (!tg.apiConfig().configured) return false; // kalit yo'q bo'lsa secret taxmin qilinadigan bo'ladi
   const exp = internalSecret();
   return !!given && given.length === exp.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(exp));
 }
@@ -67,8 +68,8 @@ function matchChat(chats, query) {
   const exact = chats.filter(c => norm(c.title) === q || norm(c.username) === q);
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) return { ambiguous: exact };
-  const starts = chats.filter(c => norm(c.title).startsWith(q) || norm(c.username).startsWith(q));
-  if (starts.length === 1) return starts[0];
+  // Boshi mos kelgani yetarli emas: "ona" -> "Onam" ham, "Mening onam" ham
+  // bo'lishi mumkin. Bitta substring moslik bo'lsagina aniq deb olamiz.
   const sub = chats.filter(c => norm(c.title).includes(q) || norm(c.username).includes(q));
   if (sub.length === 1) return sub[0];
   if (sub.length > 1) return { ambiguous: sub };
@@ -81,31 +82,35 @@ async function resolveChat(userId, query) {
   if (m.ambiguous) throw new Error(`"${query}" ga bir nechta chat mos keldi: ${m.ambiguous.slice(0, 6).map(c => c.title).join(', ')}. Qaysi biri ekanini aniq ayting.`);
   return m;
 }
-const briefChat = c => ({
-  nom: c.title, username: c.username ? '@' + c.username : undefined, tur: c.type,
-  oqilmagan: c.unread || 0, pinned: !!c.pinned, online: !!c.online, bot: !!c.bot,
-  oxirgiXabar: (c.last && c.last.out ? 'Siz: ' : '') + lastText(c.last), sana: c.date,
-});
+const briefChat = c => {
+  const b = { nom: c.title, tur: c.type, oqilmagan: c.unread || 0,
+    oxirgiXabar: (c.last && c.last.out ? 'Siz: ' : '') + lastText(c.last), sana: c.date };
+  if (c.username) b.username = '@' + c.username;
+  if (c.pinned) b.pinned = true;
+  if (c.online) b.online = true;
+  if (c.bot) b.bot = true;
+  return b;
+};
 
 async function listChatsLocal(userId, a = {}) {
   const chats = await fetchChats(userId);
   const q = norm(a.query);
   const rows = (q ? chats.filter(c => norm(c.title).includes(q) || norm(c.username).includes(q)) : chats)
-    .slice(0, Math.max(1, Math.min(50, Number(a.limit) || 30)));
+    .slice(0, Math.max(1, Math.min(30, Number(a.limit) || 15)));
   return { data: { jami: chats.length, chatlar: rows.map(briefChat) }, summary: `Poof: ${rows.length} ta chat` };
 }
 async function readMessagesLocal(userId, a = {}) {
   const chat = await resolveChat(userId, a.chat);
   const { s, sess } = await linkedSession(userId);
   const limit = Math.max(1, Math.min(50, Number(a.limit) || 20));
-  const x = await tg.getChatMessages(sess, chat.peer, limit, userId);
+  const x = await tg.getChatMessages(sess, chat.peer, limit, userId, { markRead: false });
   await persistSession(userId, s, sess, x.session);
   const messages = x.messages.map(m => ({
     kimdan: m.out ? 'Siz' : (m.senderName || chat.title),
-    matn: String(m.text || '').slice(0, 600) || MEDIA_UZ[m.media] || (m.service ? '[Xizmat xabari]' : ''),
+    matn: String(m.text || '').slice(0, 400) || MEDIA_UZ[m.media] || (m.service ? '[Xizmat xabari]' : ''),
     media: m.media || undefined, sana: m.date,
   }));
-  return { data: { chat: chat.title, xabarlar: messages }, summary: `Poof "${chat.title}": ${messages.length} ta xabar o'qildi` };
+  return { data: { chat: chat.title, xabarlar: messages, oqilganBelgilandi: false }, summary: `Poof "${chat.title}": ${messages.length} ta xabar o'qildi (chat o'qilgan deb belgilanmadi)` };
 }
 async function sendMessageLocal(userId, a = {}) {
   const text = String(a.text || '').trim();
@@ -120,10 +125,42 @@ async function sendMessageLocal(userId, a = {}) {
 }
 
 const scheduleLocal = (userId, a) => require('./poofSchedule').create(userId, a, resolveChat);
-const LOCAL = { list: listChatsLocal, read: readMessagesLocal, send: sendMessageLocal, schedule: scheduleLocal };
+async function resolveLocal(userId, a = {}) {
+  const chat = await resolveChat(userId, a.chat);
+  return { title: chat.title, username: chat.username ? '@' + chat.username : null, type: chat.type };
+}
+// GramJS xato kodlari (AUTH_KEY_DUPLICATED, FLOOD_WAIT_...) foydalanuvchiga
+// xom chiqmasin — tushunarli o'zbekcha xabarga aylantiramiz.
+function friendlyError(e) {
+  const msg = String((e && e.message) || e || '');
+  if (/^(Poof |Chat |Xabar |Noma'lum Poof|Vaqt |Foydalanuvchi |Reja |")/.test(msg)) return e; // o'zimizning tayyor xabarlar
+  const m = tg.mapError(e);
+  const text = {
+    session_expired: "Poof sessiyasi tugagan. Poof panelida qaytadan bog'lang.",
+    auth_key_duplicated: "Poof sessiyasi boshqa serverda ochilgan. Birozdan keyin qayta urining.",
+    flood_wait: `Telegram vaqtincha chekladi${m.seconds ? ` (${m.seconds} soniya kuting)` : ''}. Keyinroq qayta urining.`,
+    chat_write_forbidden: "Bu chatga xabar yozish taqiqlangan (kanal/guruhda huquq yo'q).",
+    peer_invalid: "Chat topilmadi. Chatlar ro'yxatini so'rab aniq nomini ayting.",
+    message_too_long: 'Xabar juda uzun (maks 4096 belgi).',
+    telegram_unavailable: "Telegramga ulanib bo'lmadi. Birozdan keyin qayta urining.",
+    api_not_configured: "Poof serverda sozlanmagan (API kalitlari yo'q).",
+  }[m.code];
+  return new Error(text || `Poof xatosi (${m.code}). Birozdan keyin qayta urining.`);
+}
+const LOCAL = { list: listChatsLocal, read: readMessagesLocal, send: sendMessageLocal, schedule: scheduleLocal, resolve: resolveLocal };
 async function runLocal(userId, action, args) {
   if (!LOCAL[action]) throw new Error('Noma\'lum Poof amali');
-  return LOCAL[action](userId, args || {});
+  try { return await LOCAL[action](userId, args || {}); } catch (e) { throw friendlyError(e); }
+}
+function clearCache(userId) { chatsCache.delete(String(userId)); }
+// Tasdiq kartasida model yozgan nom emas, haqiqiy chat nomi chiqsin.
+// 4s dan uzoq kutilmaydi: karta kechikmasin (topilmasa ogohlantirish chiqadi).
+async function resolveTitle(userId, chat) {
+  try {
+    const r = await Promise.race([run(userId, 'resolve', { chat }),
+      new Promise(rs => setTimeout(() => rs(null), 4000))]);
+    return r && r.title ? r : null;
+  } catch (_) { return null; }
 }
 // Entry point for Luna tools: proxy to primary host when needed.
 async function run(userId, action, args) {
@@ -138,8 +175,9 @@ async function run(userId, action, args) {
     });
   } catch (e) { throw new Error('Poof serveriga ulanib bo\'lmadi, birozdan keyin qayta urining'); }
   const j = await r.json().catch(() => null);
+  if (r.status === 403 || r.status === 503) throw new Error('Poof serveriga ulanib bo\'lmadi, birozdan keyin qayta urining');
   if (!j || !j.success) throw new Error((j && j.message) || 'Poof xatosi, qayta urining');
   return j.result;
 }
 
-module.exports = { run, runLocal, matchChat, briefChat, checkInternalSecret, internalSecret };
+module.exports = { run, runLocal, matchChat, briefChat, checkInternalSecret, internalSecret, friendlyError, clearCache, resolveTitle };
