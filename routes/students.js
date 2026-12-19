@@ -38,6 +38,21 @@ function rowId(row) {
     return pick(row, 'id', '_id');
 }
 
+
+async function findStudentEmailDuplicate(userId, cleanEmail, excludeId) {
+    if (!cleanEmail) return null;
+    const pattern = cleanEmail.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    const { data, error } = await supabase.from('students')
+        .select('id,email,admincustomerid')
+        .eq('admincustomerid', String(userId))
+        .ilike('email', pattern);
+    if (error) throw new Error('Email tekshirish xatosi: ' + error.message);
+    return (data || []).find(r =>
+        String(r.email || '').toLowerCase().trim() === cleanEmail &&
+        String(rowId(r)) !== String(excludeId || '')
+    ) || null;
+}
+
 function parseMoney(val) {
     if (typeof val === 'number') return isNaN(val) ? 0 : Math.max(0, Math.round(val));
     if (val === undefined || val === null || val === '') return 0;
@@ -616,9 +631,10 @@ router.post('/', authAdminCustomer, async (req, res) => {
         }
         const teacher = teacherRaw;
 
-        // Email endi login identifikatori emas (ota-ona paneli telefon+parol),
-        // shuning uchun email takrorlanishi o'quvchi qo'shishni to'smaydi.
         const cleanEmail = emailRaw ? String(emailRaw).toLowerCase().trim() : '';
+        if (await findStudentEmailDuplicate(userId, cleanEmail)) {
+            return res.status(400).json({ success: false, message: 'Bu email sizda mavjud!' });
+        }
 
         const hashedPassword = await bcrypt.hash(String(password), 10);
         const newId = crypto.randomUUID();
@@ -735,6 +751,10 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
         let nextEmail = student.email || '';
         if (emailRaw !== undefined && emailRaw !== null) {
             nextEmail = String(emailRaw).toLowerCase().trim();
+            if (nextEmail && nextEmail !== String(student.email || '').toLowerCase().trim() &&
+                await findStudentEmailDuplicate(userId, nextEmail, id)) {
+                return res.status(400).json({ success: false, message: 'Bu email sizda mavjud!' });
+            }
         }
 
         const oldTeacherId = pick(student, 'teacherid', 'teacherId');
