@@ -22,18 +22,29 @@ async function readJsonStore(userId) {
   if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch (e) { s = {}; } }
   if (!s || typeof s !== 'object' || Array.isArray(s)) s = {};
   const store = (s.aiChats && Array.isArray(s.aiChats.chats)) ? s.aiChats : { chats: [] };
+  if (!Array.isArray(store.deleted)) store.deleted = [];
   return { settings: s, store };
 }
 async function writeJsonStore(userId, store) {
   const { settings } = await readJsonStore(userId);
   // JSON o'sib ketmasligi uchun: 30 chat, har birida 80 xabar
   store.chats = store.chats.slice(0, 30).map(c => ({ ...c, display: (c.display || []).slice(-80), messages: (c.messages || []).slice(-40) }));
+  store.deleted = (Array.isArray(store.deleted) ? store.deleted : []).slice(-200);
   const next = { ...settings, aiChats: store };
   const { error } = await supabase.from('admincustomers').update({ telegramsettings: next }).eq('id', String(userId));
   if (error) throw new Error(error.message);
 }
 
 const nowIso = () => new Date().toISOString();
+// O'chirilgan chat boshqa qurilmaning eski nusxasi PUT qilganda qayta
+// tirilmasin: tombstone (deleted idlar) saqlanadi va saveChat rad etadi.
+const isDeleted = (store, id) => !!id && (store.deleted || []).some(d => (d && d.id ? d.id : d) === id);
+function markDeleted(store, id) {
+  if (!id) return;
+  store.deleted = (store.deleted || []).filter(d => (d && d.id ? d.id : d) !== id);
+  store.deleted.push({ id, at: nowIso() });
+  store.deleted = store.deleted.slice(-200);
+}
 const titleOf = (display, fallback) => {
   const first = (display || []).find(m => m.role === 'user' && m.text);
   return String(fallback || (first && first.text) || 'Yangi chat').slice(0, 80);
@@ -47,7 +58,7 @@ async function listChats(userId) {
     tablesOk = false;
   }
   const { store } = await readJsonStore(userId);
-  return { storage: 'supabase-json', chats: store.chats.map(c => ({ id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt })).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))) };
+  return { storage: 'supabase-json', chats: store.chats.filter(c => !isDeleted(store, c.id)).map(c => ({ id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt })).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))) };
 }
 
 async function getChat(userId, chatId) {
@@ -67,11 +78,16 @@ async function getChat(userId, chatId) {
     else return null;
   }
   const { store } = await readJsonStore(userId);
+  if (isDeleted(store, chatId)) return null;
   return store.chats.find(c => c.id === chatId) || null;
 }
 
 // Butun chatni saqlash (frontend har turn oxirida sinxronlaydi). id bo'lmasa yangi yaratiladi.
 async function saveChat(userId, { id, title, display, messages }) {
+  if (id) {
+    const { store: chk } = await readJsonStore(userId);
+    if (isDeleted(chk, id)) return { id, deleted: true, storage: 'supabase-json' };
+  }
   display = Array.isArray(display) ? display.slice(-80) : [];
   messages = Array.isArray(messages) ? messages.slice(-40).map(m => {
     const out = { ...m };
@@ -163,15 +179,14 @@ async function deleteChat(userId, chatId) {
   if (await probeTables()) {
     await supabase.from('aimessages').delete().eq('chatid', chatId).eq('admincustomerid', String(userId));
     const { error } = await supabase.from('aichats').delete().eq('id', chatId).eq('admincustomerid', String(userId));
-    if (!error) return true;
-    tablesOk = false;
+    if (error) tablesOk = false;
   }
+  // Har holda tombstone: boshqa qurilma eski nusxani PUT qilsa ham qaytmaydi
   const { store } = await readJsonStore(userId);
-  const before = store.chats.length;
   store.chats = store.chats.filter(c => c.id !== chatId);
-  if (store.chats.length === before) return false;
+  markDeleted(store, chatId);
   await writeJsonStore(userId, store);
   return true;
 }
 
-module.exports = { listChats, getChat, saveChat, appendAssistant, renameChat, deleteChat, _test: { missingTable, titleOf } };
+module.exports = { listChats, getChat, saveChat, appendAssistant, renameChat, deleteChat, _test: { missingTable, titleOf, isDeleted, markDeleted } };

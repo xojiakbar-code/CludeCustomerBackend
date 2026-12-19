@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'poof-audit3-20261218',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'crm-context-20261219',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -324,7 +324,52 @@ function isFactualText(t) {
 // CRM ichki savol: tizim ma'lumoti internetdan qidirilmaydi, CRM vositasi bilan o'qiladi
 function isCrmText(t) {
   const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
-  return /o'quvchi|o'qituvchi|xodim|guruh|fanlar|fan\b|qarzdor|qarz|davomat|to'lov|tolov|hisobot|daromad|zarar|foyda|tushum|xarajat|maosh|bildirishnoma|dashboard|markazimiz|markazda|tizimda|bazada|crm|nechta[^?]*\b(bor|qoldi)\b|qancha[^?]*\b(bor|tushdi|qoldi|yig'ildi)\b|ученик|учител|сотрудник|групп|должник|посещаем|оплат|отч[её]т|students?|teachers?|staff|groups?|subjects?|debtors?|attendance|payments?|reports?/.test(x);
+  if (/o'quvchi|o'qituvchi|xodim|guruh|fanlar|fan\b|qarzdor|qarz|davomat|to'lov|tolov|hisobot|daromad|zarar|foyda|tushum|xarajat|maosh|bildirishnoma|dashboard|markazimiz|markazda|tizimda|bazada|crm|ulush|summa|miqdor|nechta[^?]*\b(bor|qoldi)\b|qancha[^?]*\b(bor|tushdi|qoldi|yig'ildi|o'tgan|otgan|o'tdi|otdi|keldi|tushgan)\b|ученик|учител|сотрудник|групп|должник|посещаем|оплат|отч[её]т|students?|teachers?|staff|groups?|subjects?|debtors?|attendance|payments?|reports?/.test(x)) return true;
+  // To'lov usuli + summa savoli ("visa orqali qancha o'tgan?") — CRM ichki
+  // ma'lumot, internetdan qidirilmaydi. "Visa nima?" kabi ta'rif bundan emas.
+  return !!paymentMethodQuestion(x);
+}
+// To'lov usuli bo'yicha summa/ulush savoli: usul nomi + qancha/o'tgan/ulush...
+function paymentMethodQuestion(t) {
+  const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  const method = parsePaymentMethod(x);
+  if (!method) return null;
+  if (/nima|kim|qachon yarat|tarixi|what is|что такое|кто создал/.test(x) && !/qancha|nechta|ulush|o'tgan|otgan|tushgan|summa/.test(x)) return null;
+  if (!/qancha|nechta|necha|ulush|foiz|%|o'tgan|otgan|o'tdi|otdi|tushgan|tushdi|yig'ilgan|yigildi|summa|miqdor|orqali|how much|сколько|прошло|поступило/.test(x)) return null;
+  if (/o'zgartir|almashtir|tahrir|edit|change|измени/.test(x)) return null; // tahrirlash alohida yo'l
+  const period = /bugun|today|сегодня/.test(x) ? 'today' : /hafta|week|недел/.test(x) ? 'week' : /shu oy|bu oy|oyda|month|месяц|за месяц/.test(x) ? 'month' : 'all';
+  return { method, period };
+}
+function paymentMethodAnswer(q, data, lang) {
+  const label = METHOD_LABELS[q.method] || q.method;
+  const labels = (data && data.labels) || [], vals = (data && data.series && data.series[0] && data.series[0].data) || [];
+  const i = labels.indexOf(label);
+  const amt = i >= 0 ? Number(vals[i]) || 0 : 0;
+  const total = Number(data && data.total) || vals.reduce((a, b) => a + (Number(b) || 0), 0);
+  const pct = total > 0 ? Math.round(amt / total * 1000) / 10 : 0;
+  const fmtN = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  const per = { today: 'bugun', week: 'shu hafta', month: 'shu oy', all: 'jami' }[q.period] || 'jami';
+  if (lang === 'ru') return `Через ${label} ${q.period === 'all' ? 'всего' : 'за период'} поступило **${fmtN(amt)} сум** (${pct}% от общей суммы ${fmtN(total)} сум). Это данные из CRM.`;
+  if (lang === 'en') return `**${fmtN(amt)} so'm** came in via ${label} (${per}, ${pct}% of ${fmtN(total)} so'm total). This is from your CRM data.`;
+  return `${label} orqali ${per} **${fmtN(amt)} so'm** o'tgan (jami ${fmtN(total)} so'mning ${pct}%i). Bu CRM ichidagi ma'lumot.`;
+}
+// Kontekstli davom savoli: oldingi almashuv CRM/grafik/to'lov haqida bo'lsa,
+// qisqa davom ("visa orqali qancha?", "unda qancha?", "foizi-chi?") ham CRM —
+// internetga ketmaydi.
+function isCrmFollowUp(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  let lastUser = -1; list.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
+  if (lastUser <= 0) return false;
+  const cur = String(list[lastUser].content || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  if (cur.length > 140) return false;
+  const follow = /qancha|nechta|necha|ulush|foiz|%|o'tgan|otgan|tushgan|unda|undan|u yerda|bu|shu|orqali|jami|qolgani|boshqasi|qaysi biri|eng ko'p|eng kop|сколько|how much|how many/.test(cur) || !!parsePaymentMethod(cur);
+  if (!follow) return false;
+  const prev = list.slice(Math.max(0, lastUser - 6), lastUser)
+    .map(m => String(m.content || '') + ' ' + (m.name || '')).join(' ').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
+  return isCrmText(prev) || /chart_data|make_chart|grafik|diagramma|to'lov usullari|usul.*ulush|visa|click|payme|paynet|uzum|humo|uzcard|mastercard|naqd/.test(prev);
+}
+function isCrmContext(messages, lastText) {
+  return isCrmText(lastText) || isCrmFollowUp(messages);
 }
 function crmEntityOf(t) {
   const x = String(t || '').toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
@@ -483,7 +528,9 @@ function selectTools(messages) {
   const write = writeVerb || genericWrite || (/(yubor|jo'nat)/.test(t) && /bildirish|eslatma|xabar/.test(t));
   const read = /qarz|hisobot|daromad|zarar|foyda|davomat|to'lov|tolov|qidir|ko'rsat|korsat|ro'yxat|royxat|nechta|profil|bildirish|guruh|o'quvchi|o'qituvchi|xodim|fan|holat|qancha|dars|должник|отч[её]т|доход|расход|прибыл|посещаем|оплат|список|ученик|учител|сотрудник|групп|предмет|уведомлен|debtors?|reports?|income|expenses?|profit|attendance|payments?|students?|teachers?|staff|groups?|subjects?|notifications?/.test(t);
   let names;
-  if (isPoofText(t)) {
+  if (paymentMethodQuestion(t)) names = ['chart_data', 'list_payments', 'reports_summary'];
+  else if (isCrmFollowUp(messages) && !isPoofText(t)) names = [...READ_TOOLS, 'chart_data', 'make_chart'];
+  else if (isPoofText(t)) {
     names = ['poof_list_chats', 'poof_read_messages'];
     if (hasPoofScheduleText(t)) names.push('poof_schedule_message');
     else if (hasExplicitPoofSendText(t)) names.push('poof_send_message');
@@ -1072,7 +1119,7 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const lastUserText = continueOriginal || rawLastUserText;
     const factualLang = factualLangOf(lastUserText, req.body?.lang);
     let tools = selectTools(messages);
-    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !isCrmText(lastUserText) && !isPoofText(lastUserText))
+    if (continueOriginal && isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !isCrmContext(messages, lastUserText) && !isPoofText(lastUserText))
       tools = TOOLS.filter(x => ['web_search', 'fetch_page'].includes(x.name)).map(compactTool);
     const maxTokens = maxTokensFor(provider, messages);
     let lastUserIdx = -1; messages.forEach((m, i) => { if (m.role === 'user') lastUserIdx = i; });
@@ -1089,11 +1136,11 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
     const toolNames0 = tools.map(x => x.name);
     const lt0 = lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'");
     const poofQ = isPoofText(lt0);
-    const useGrounding = provider === 'gemini' && !poofQ && (isFactualText(lt0) || lastUserText.includes('?'))
+    const crmQ = isCrmContext(messages, lastUserText);
+    const useGrounding = provider === 'gemini' && !poofQ && !crmQ && (isFactualText(lt0) || lastUserText.includes('?'))
       && !/qarz|hisobot|daromad|davomat|to'lov|o'quvchi|o'qituvchi|xodim|guruh|grafik|diagramma|rasm|kod|code|qo'sh|o'chir|tahrir/.test(lt0)
       && !executed.length && !messages.slice(lastUserIdx + 1).some(m => m.role === 'tool');
     let groundingTried = false, groundedSources = [], serverSearched = false, factualSources = [], factualEarlyImages = null, factualExtrasSent = false;
-    const crmQ = isCrmText(lastUserText);
     const factualQ = isFactualText(lastUserText.toLowerCase().replace(/[’‘`ʻʼ]/g, "'")) && !crmQ && !poofQ;
     // Faktik turn umumiy byudjeti: grounding (maks 20s) + fallback qidiruv + yakuniy javob < 29s
     const turnStart = Date.now();
@@ -1123,6 +1170,26 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
       if (tools.length) send({ type: 'thinking', label: alreadyWorked ? 'Davom etyapman...' : (factualQ ? 'Internetdan qidiryapman...' : 'Reja tuzayapman...') });
       let r = null;
 
+      // SERVER-FIRST CRM: to'lov usuli summasi ("visa orqali qancha o'tgan?")
+      // bazadan hisoblanadi — internet ham, model ham kerak emas.
+      const pmQ = (iter === 0 && !executed.length) ? paymentMethodQuestion(lastUserText) : null;
+      if (pmQ) {
+        const t0 = Date.now();
+        send({ type: 'tool_start', tool: 'chart_data', icon: 'wallet', label: "To'lovlar bo'limidan hisoblayapman", source: "To'lovlar", args: { kind: 'payment_methods', period: pmQ.period } });
+        try {
+          const out = await execute(req.userId, 'chart_data', { kind: 'payment_methods', period: pmQ.period }, { provider, key, turn: turnState });
+          send({ type: 'tool_end', tool: 'chart_data', ok: true, summary: out.summary, durationMs: Date.now()-t0 });
+          executed.push({ tool: 'chart_data', label: "To'lovlar bo'limidan hisoblayapman", summary: out.summary, ok: true });
+          const text = paymentMethodAnswer(pmQ, out.data, factualLang);
+          for (let i=0;i<text.length;i+=60){ send({type:'text',delta:text.slice(i,i+60)}); await sleep(8); }
+          messages.push({ role:'assistant', content:text });
+          send({ type:'done', messages, executed });
+          return res.end();
+        } catch(e) {
+          send({ type: 'tool_end', tool: 'chart_data', ok: false, summary: e.message, durationMs: Date.now()-t0 });
+          executed.push({ tool: 'chart_data', label: "To'lovlar", summary: e.message, ok: false });
+        }
+      }
       // SERVER-FIRST CRM: ichki ro'yxat/son savoli internetga ham, modelga ham
       // ketmaydi — tizim bazasidan o'qilib jadval qilib beriladi (timeout yo'q).
       if (iter === 0 && !executed.length && isCrmListText(lastUserText)) {
@@ -1361,6 +1428,10 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
           messages.push({ role: 'tool', toolCallId: call.id, name: 'plan', content: { ok: true } });
           continue;
         }
+        if (crmQ && (call.name === 'web_search' || call.name === 'fetch_page')) {
+          messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "CRM savoli internetdan qidirilmaydi. CRM vositalaridan (chart_data, list_payments, reports_summary, dashboard_summary) javob ber." } });
+          continue;
+        }
         if (crmQ && (call.name === 'search_image' || call.name === 'generate_image') && !/rasm.*(generatsiya|chiz|yarat|topib ber)|generate.*image/.test(lt0)) {
           messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: { error: "CRM savolida rasm chiqmaydi. Faqat raqamli qisqa javob ber." } });
           continue;
@@ -1542,4 +1613,4 @@ router.post('/confirm', authAdminCustomer, chatLimiter, async (req, res) => {
 
 module.exports = router;
 const estimateTokens = v => Math.ceil(JSON.stringify(v).length / 4); // taxminiy: ~4 belgi/token
-module.exports._test = { isPoofText, poofCardDescription, isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, crmEntityOf, crmTableAnswer, isTrivialAnswer, localDefinitionAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
+module.exports._test = { isPoofText, poofCardDescription, isPoofCheckText, hasExplicitPoofSendText, explicitPoofSendCall, hasPoofScheduleText, explicitPoofScheduleCall, parsePoofScheduleRequest, streamer, signAction, verifyAction, selectTools, trimMessages, compactTool, fallbackModel, callWithRetry, SYSTEM, wantsCode, maxTokensFor, hasPastedFile, routingText, capMiddle, estimateTokens, UPLOAD_TYPES, isFactualText, isCrmText, isCrmListText, paymentMethodQuestion, paymentMethodAnswer, isCrmFollowUp, isCrmContext, crmEntityOf, crmTableAnswer, isTrivialAnswer, localDefinitionAnswer, isEditPaymentText, extractiveAnswer, extractiveAnswerDetailed, cleanAnswer, factualImageQuery, unwrapContinue, factualLangOf, filterFactualImages, officialOgImages, factualImages, dedupeImages, imageKey };
