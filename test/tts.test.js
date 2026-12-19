@@ -15,6 +15,17 @@ test('tts router loads, diag version va ovozlar', async () => {
   assert.equal(VOICES.en, 'en-US-AriaNeural');
 });
 
+test('raqamlar o\'zbekcha so\'z bilan o\'qiladi', () => {
+  const { normalizeForSpeech, OUTPUT_FORMAT } = require('../services/edgeTts');
+  assert.equal(OUTPUT_FORMAT, 'audio-24khz-96kbitrate-mono-mp3');
+  assert.equal(normalizeForSpeech('Daromad 2 500 000 so\'m', 'uz'), 'Daromad ikki million besh yuz ming so\'m');
+  assert.equal(normalizeForSpeech('3 ta qarzdor, 25%', 'uz'), 'uch ta qarzdor, yigirma besh foiz');
+  assert.equal(normalizeForSpeech('100 ming', 'uz'), 'yuz ming');
+  assert.equal(normalizeForSpeech('2026-yil', 'uz'), 'ikki ming yigirma olti-yil');
+  assert.equal(normalizeForSpeech('3,5', 'uz'), 'uch vergul besh');
+  assert.equal(normalizeForSpeech('Salom! Men Luna.', 'uz'), 'Salom! Men Luna.');
+});
+
 test('routes/index tts bilan yuklanadi', () => {
   const index = require('../routes/index');
   assert.equal(typeof index, 'function');

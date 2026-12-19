@@ -16,6 +16,6 @@ test('boshqa savol ta\'rifga tushmaydi',()=>{
 test('TTS ovozi salom videosiga yaqinlashtirilgan',()=>{
   const {VOICES,PROSODY}=require('../services/edgeTts');
   assert.equal(VOICES.uz,'uz-UZ-MadinaNeural');
-  assert.equal(PROSODY.uz.pitch,'+35Hz');
-  assert.equal(PROSODY.uz.rate,'+4%');
+  assert.equal(PROSODY.uz.pitch,'+18Hz');
+  assert.equal(PROSODY.uz.rate,'+1%');
 });

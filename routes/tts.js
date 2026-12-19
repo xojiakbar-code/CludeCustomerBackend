@@ -7,7 +7,7 @@ const router = express.Router();
 const { authAdminCustomer } = require('../middleware/auth');
 const { synthesize, googleFallback, VOICES, PROSODY } = require('../services/edgeTts');
 
-const VERSION = 'luna-tts2-20261219';
+const VERSION = 'luna-tts3-20261219';
 const cache = new Map(); // hash -> Buffer (eng ko'pi 100 ta)
 const CACHE_MAX = 100;
 
