@@ -305,9 +305,85 @@ function normalizeChart(a = {}) {
   if ((type === 'pie' || type === 'donut') && series.length) series = [series[0]];
   return { type, title: String(a.title || a.name || 'Grafik').slice(0, 120), labels, series, unit: String(a.unit || '').slice(0, 20) };
 }
+
+// Telefon: model har xil shaklda beradi (telefon/tel/raqam, raqam sifatida,
+// ichki changes obyekti) — hammasi bitta kanonik +998... shakliga keladi.
+function normalizePhone(v) {
+  if (v === undefined || v === null) return v;
+  const raw = String(v).trim();
+  if (!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 9) return '+998' + digits;
+  if (digits.length >= 10 && digits.length <= 15) return '+' + digits;
+  return raw;
+}
+function parsePhoneFromText(text) {
+  const t = String(text || '');
+  const candidates = t.match(/\+?\d[\d\s\-()]{7,}\d/g) || [];
+  let best = null;
+  for (const c of candidates) {
+    const digits = c.replace(/\D/g, '');
+    if (digits.length < 9 || digits.length > 15) continue;
+    // Summa/sana adashmasin: + belgisi, 998 prefiksi yoki 9 xonali UZ raqami
+    if (!c.trim().startsWith('+') && !digits.startsWith('998') && digits.length !== 9) continue;
+    const norm = normalizePhone(c);
+    if (norm.startsWith('+998')) return norm;
+    if (!best) best = norm;
+  }
+  return best;
+}
+const phoneDigits = v => String(v || '').replace(/\D/g, '');
+// edit_record patchi (sof funksiya, test uchun): o'zgarmagan maydonlar
+// (masalan identifikator sifatida kelgan ism) o'zgarish hisoblanmaydi —
+// aks holda telefonsiz bo'sh tahrir ham "tahrirlandi" deb chiqardi.
+function buildEditPatch(row, a = {}, now = new Date().toISOString()) {
+  const patch = { updatedat: now };
+  const intended = [];
+  const set = (key, value) => { patch[key] = value; intended.push(key); };
+  if (a.fullName && a.kind !== 'group') set('fullname', String(a.fullName).trim());
+  if (a.name && a.kind === 'group') set('name', String(a.name).trim());
+  if (a.phone !== undefined && String(a.phone).trim() !== '') set('phone', normalizePhone(a.phone));
+  if (a.email && String(a.email).trim() !== '') set('email', String(a.email).trim().toLowerCase());
+  if (a.subject !== undefined && String(a.subject).trim() !== '') set('subject', String(a.subject).trim());
+  if (a.position && String(a.position).trim() !== '') set('position', String(a.position).trim());
+  if (a.status && ['active', 'inactive', 'frozen'].includes(String(a.status).toLowerCase())) set('status', String(a.status).toLowerCase());
+  if (a.amount !== undefined && a.amount !== null && String(a.amount).trim() !== '') {
+    const amt = money(a.amount);
+    if (a.kind === 'student') set('monthlypayment', amt); else set('salary', amt);
+    Object.assign(patch, buildPaymentScheduleFields({ paymentAmount: amt, existingRow: row, nextStatus: a.status || row.status || 'active' }));
+  }
+  const same = (key, value) => {
+    const cur = row ? row[key] : undefined;
+    if (key === 'phone') return phoneDigits(cur) === phoneDigits(value) && phoneDigits(value) !== '';
+    if (key === 'monthlypayment' || key === 'salary') return money(cur) === money(value);
+    return String(cur ?? '').trim().toLowerCase() === String(value ?? '').trim().toLowerCase();
+  };
+  const changes = intended.filter(k => !same(k, patch[k]));
+  for (const k of intended) if (!changes.includes(k)) delete patch[k];
+  if (!changes.includes('monthlypayment') && !changes.includes('salary')) {
+    for (const k of Object.keys(patch)) if (k !== 'updatedat' && !intended.includes(k)) delete patch[k];
+  }
+  return { patch, intended, changes };
+}
 function normalizeToolArgs(name, args) {
   const a = (args && typeof args === 'object' && !Array.isArray(args)) ? { ...args } : {};
   const alias = (dst, ...srcs) => { if (a[dst] === undefined || a[dst] === null || a[dst] === '') for (const k of srcs) if (a[k] !== undefined && a[k] !== null && a[k] !== '') { a[dst] = a[k]; break; } };
+  // Model o'zgarishlarni ichki obyektga solishi mumkin: {changes:{phone:...}}
+  for (const nest of ['changes', 'fields', 'data', 'update', 'patch', 'values']) {
+    if (a[nest] && typeof a[nest] === 'object' && !Array.isArray(a[nest])) {
+      for (const [k, v] of Object.entries(a[nest])) if (a[k] === undefined || a[k] === null || a[k] === '') a[k] = v;
+    }
+  }
+  alias('phone', 'telefon', 'phoneNumber', 'phonenumber', 'tel', 'raqam', 'contact', 'mobile');
+  alias('email', 'mail', 'pochta');
+  if (a.phone !== undefined && a.phone !== null && String(a.phone).trim() !== '') a.phone = normalizePhone(a.phone);
+  // Telefon raqami amount/monthlyPayment ga adashib tushsa — telefon deb olamiz
+  if (name === 'edit_record' && !a.phone) {
+    for (const k of ['amount', 'monthlyPayment', 'salary']) {
+      const d = phoneDigits(a[k]);
+      if (d.length >= 12 && d.startsWith('998')) { a.phone = normalizePhone(a[k]); delete a[k]; break; }
+    }
+  }
   if (name === 'plan') { a.steps = normalizePlanSteps(a); return a; }
   alias('query', 'q', 'search', 'text', 'keyword');
   alias('fullName', 'name', 'ism', 'fio', 'fullname');
@@ -345,6 +421,16 @@ function describeAction(name, rawArgs = {}) {
   const poofText = tx => { const s = String(tx || ''); return s.slice(0, 1500) + (s.length > 1500 ? `… (jami ${s.length} belgi)` : ''); };
   if (name === 'poof_send_message') return `Poof: "${a.chat || '?'}" chatiga xabar yuborish: "${poofText(a.text)}"`;
   if (name === 'poof_schedule_message') return `Poof reja: ${a.date ? a.date + ' ' : ''}${a.day ? a.day + ' ' : ''}soat ${a.time || '?'} da "${a.chat || '?'}" chatiga xabar: "${poofText(a.text)}"`;
+  if (name === 'edit_record') {
+    const parts = [];
+    if (a.phone) parts.push('telefon: ' + normalizePhone(a.phone));
+    if (a.email) parts.push('email: ' + a.email);
+    if (a.fullName) parts.push('ism: ' + a.fullName);
+    if (a.status) parts.push('holat: ' + a.status);
+    if (a.amount !== undefined && a.amount !== null && String(a.amount).trim() !== '') parts.push('summa: ' + fmt(a.amount));
+    const who2 = a.idOrName || a.fullName || a.name || '';
+    return `${toolByName[name]?.label || name}: ${who2}${parts.length ? ' — ' + parts.join(', ') : ''}`;
+  }
   const amt = a.amount || a.monthlyPayment || a.salary;
   const who = a.fullName || a.name || a.personIdOrName || a.idOrName || a.title || '';
   return `${toolByName[name]?.label || name}: ${who}${amt ? ' — ' + fmt(amt) : ''}${a.type ? ' (' + a.type + ')' : ''}${name === 'add_payment' && a.method ? ' — ' + (METHOD_LABELS[a.method] || a.method) : ''}${name === 'edit_payment' && a.method ? ' — usul: ' + (a.oldMethod ? (METHOD_LABELS[a.oldMethod] || a.oldMethod) + ' → ' : '') + (METHOD_LABELS[a.method] || a.method) : ''}${a.status && name === 'mark_attendance' ? ' — ' + a.status : ''}`;
@@ -553,22 +639,34 @@ async function execute(userId, name, rawArgs = {}, ctx = {}) {
     }
     case 'edit_record': {
       const table = TABLES[a.kind];
+      if (!table) throw new Error('Tahrirlash turi aniq emas (student/teacher/staff/group)');
       const row = await findOne(table, userId, a.idOrName, LABELS[a.kind]);
-      const patch = { updatedat: now };
-      if (a.fullName) patch.fullname = a.fullName;
-      if (a.name && a.kind === 'group') patch.name = a.name;
-      if (a.phone !== undefined) patch.phone = a.phone;
-      if (a.email) patch.email = a.email.toLowerCase();
-      if (a.subject !== undefined) patch.subject = a.subject;
-      if (a.position) patch.position = a.position;
-      if (a.status) patch.status = a.status;
-      if (a.amount !== undefined) {
-        if (a.kind === 'student') patch.monthlypayment = money(a.amount);
-        else patch.salary = money(a.amount);
-        Object.assign(patch, buildPaymentScheduleFields({ paymentAmount: money(a.amount), existingRow: row, nextStatus: a.status || row.status || 'active' }));
+      const { patch, intended, changes } = buildEditPatch(row, a, now);
+      if (!intended.length) throw new Error("Tahrir uchun hech qanday maydon kelmadi (telefon/email/ism/summa). Qiymatni aniq berib qayta chaqir — saqlanmagan narsani 'tahrirlandi' dema.");
+      if (!changes.length) {
+        // Qiymat allaqachon xuddi shunday — bu haqiqiy holat, yolg'on emas
+        const cur = a.kind === 'group' ? briefGroup(row) : briefPerson(row);
+        return { data: { ...cur, alreadySet: intended }, summary: `${LABELS[a.kind]}: qiymat allaqachon shunday (${nameOf(row)}${row.phone ? ', telefon: ' + row.phone : ''})` };
       }
-      await safeWrite({ table, op: 'update', id: rowId(row), payload: patch });
-      return { data: { id: String(rowId(row)), ...patch }, summary: `${LABELS[a.kind]} tahrirlandi: ${nameOf(row)}` };
+      // required: ustun topilmasa jimgina tashlab ketilmaydi, aniq xato chiqadi
+      await safeWrite({ table, op: 'update', id: rowId(row), payload: patch, required: changes });
+      // Read-back: yozilganini bazadan qayta o'qib tekshiramiz
+      const verified = await findOne(table, userId, String(rowId(row)), LABELS[a.kind]).catch(() => null);
+      if (!verified) throw new Error("Tahrir yozildi, lekin qayta o'qib tekshirib bo'lmadi. Qayta so'rab tekshir.");
+      for (const k of changes) {
+        const ok = k === 'phone' ? phoneDigits(verified[k]) === phoneDigits(patch[k])
+          : (k === 'monthlypayment' || k === 'salary') ? money(verified[k]) === money(patch[k])
+          : String(verified[k] ?? '').trim().toLowerCase() === String(patch[k] ?? '').trim().toLowerCase();
+        if (!ok) throw new Error(`Saqlanmadi: ${k} bazada '${verified[k] ?? ''}' bo'lib qoldi, kutilgan '${patch[k]}'. Qayta urinib ko'r.`);
+      }
+      const detail = changes.map(k => k === 'phone' ? 'telefon: ' + verified.phone
+        : k === 'email' ? 'email: ' + verified.email
+        : k === 'fullname' ? 'ism: ' + nameOf(verified)
+        : k === 'status' ? 'holat: ' + verified.status
+        : (k === 'monthlypayment' || k === 'salary') ? 'summa: ' + fmt(verified[k])
+        : k + ': ' + verified[k]).join(', ');
+      const brief = a.kind === 'group' ? briefGroup(verified) : briefPerson(verified);
+      return { data: { ...brief, changed: changes }, summary: `${LABELS[a.kind]} tahrirlandi: ${nameOf(verified)}${detail ? ' — ' + detail : ''}` };
     }
     case 'add_payment': {
       if (!(money(a.amount) > 0)) throw new Error('Summa 0 dan katta bo\'lishi kerak');
@@ -831,4 +929,4 @@ async function searchImages(query, count, fetchImpl, onProgress) {
   return imgs;
 }
 
-module.exports = { TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage, parsePaymentMethod, normalizeMethodValue, METHOD_LABELS, isEditPaymentText, findPaymentForEdit };
+module.exports = { normalizePhone, parsePhoneFromText, buildEditPatch, TOOLS, toolByName, execute, searchGate, querySimilarity, compactSearchData, SEARCH_BLOCK_NOTE, describeAction, fmt, searchImages, normalizeToolArgs, normalizePlanSteps, normalizeChart, aggregateChartData, aggregatePaymentMethods, aggregateMonthlyFinance, aggregateGroupFill, aggregateAttendanceRate, shapeOpenverse, shapeWikimedia, queryVariants, scoreImage, parsePaymentMethod, normalizeMethodValue, METHOD_LABELS, isEditPaymentText, findPaymentForEdit };

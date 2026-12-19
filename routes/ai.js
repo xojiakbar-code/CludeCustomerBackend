@@ -7,7 +7,7 @@ const { supabase } = require('../config/supabase');
 const { authAdminCustomer } = require('../middleware/auth');
 const { encryptToken, decryptToken } = require('../utils/tokenHelpers');
 const { maskToken } = require('../config/crypto');
-const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, parsePaymentMethod, isEditPaymentText, findPaymentForEdit, METHOD_LABELS, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
+const { TOOLS, toolByName, execute, describeAction, normalizeToolArgs, normalizePlanSteps, parsePaymentMethod, parsePhoneFromText, isEditPaymentText, findPaymentForEdit, METHOD_LABELS, searchGate, SEARCH_BLOCK_NOTE, searchImages } = require('../services/aiTools');
 const { callProvider, testProvider, listModels, normalizeModel, cleanKey, keyProviderMismatch, DEFAULT_MODELS, CURATED_MODELS, groundingModels, groundingErrorUz } = require('../services/aiProviders');
 const aiChats = require('../services/aiChats');
 const { fixUzTypos, cleanGeneralQuery, isUzOfficialQuery } = require('../services/webSearch');
@@ -53,7 +53,7 @@ function maskedProviders(ai) {
 }
 const isMasked = k => !k || k.includes('...') || k.includes('•');
 
-router.get('/version', (req,res)=>res.json({build:'crm-context-20261219',grounding:true}));
+router.get('/version', (req,res)=>res.json({build:'luna-edit-phone-20261219',grounding:true}));
 router.get('/settings', authAdminCustomer, async (req, res) => {
   try {
     const { s } = await getSettings(req.userId);
@@ -568,6 +568,8 @@ function selectTools(messages) {
     if (/davomat|dars|keldi|kelmadi|sababli/.test(t)) specific.push('search_students', 'search_teachers', 'search_staff', 'mark_attendance');
     if (/bildirish/.test(t)) specific.push('add_notification');
     if (/tahrir|yangila|o'zgartir|almashtir/.test(t)) specific.push(...SEARCH_TOOLS, 'edit_record');
+    // "Madina ga telefon raqamni qo'shib qo'y +998..." — bu yangi o'quvchi emas, tahrir
+    if (/telefon|raqam|phone|телефон/.test(t)) specific.push(...SEARCH_TOOLS, 'get_profile', 'edit_record');
     if (/o'chir|ochir|delete/.test(t)) specific.push(...SEARCH_TOOLS, 'delete_record');
     // Aniq amallar topilsa o'shalar (triggerlar keng: dars->mark_attendance, guruh->add_group...);
     // aniq amal topilmasa (umumiy "bajar/qil/qo'y") — shubha bo'lsa yozish to'plami to'liq beriladi,
@@ -1420,6 +1422,12 @@ async function runTurn(req, res, messages, existingSend, executed = [], opts = {
         // "usulini click ga o'zgartir" — model add_payment chaqirsa ham tahrirlashga aylantiramiz (yangi to'lov yaratilmaydi)
         if (call.name === 'add_payment' && isEditPaymentText(lastUserText)) call.name = 'edit_payment';
         if (call.name === 'add_payment' || call.name === 'edit_payment') { const m = parsePaymentMethod(lastUserText); if (m) call.args.method = m; }
+        // Telefon: model argumentga solmasa ham foydalanuvchi matnidagi raqam ustun
+        // (to'lov usulidagi kabi) — aks holda bo'sh tahrir "tahrirlandi" deb chiqardi
+        if (['edit_record', 'add_student', 'add_teacher', 'add_staff'].includes(call.name)) {
+          const ph = parsePhoneFromText(lastUserText);
+          if (ph && (/telefon|raqam|phone|телефон/i.test(lastUserText) || ph.startsWith('+998'))) call.args.phone = ph;
+        }
         if (call.name === 'edit_payment' && !call.args.oldMethod) {
           try { const row = await findPaymentForEdit(req.userId, call.args); call.args.oldMethod = String(row.paymentmethod || row.paymentMethod || 'other').toLowerCase().replace(/[\s_-]/g, ''); if (!call.args.amount) call.args.amount = Number(row.amount) || undefined; } catch (_) {}
         }
