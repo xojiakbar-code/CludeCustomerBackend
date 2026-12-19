@@ -41,6 +41,7 @@ router.use('/api/notifications', require('./notifications'));
 // Bot sozlamalari (/api/settings/teacher-bot, /api/settings/staff-bot)
 router.use('/api/settings', require('./settings'));
 router.use('/api/ai', require('./ai'));
+router.use('/api/tts', require('./tts'));
 
 // Telegram webhook (POST only)
 router.use('/api/telegram-account', require('./telegram-account'));
