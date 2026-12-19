@@ -616,15 +616,9 @@ router.post('/', authAdminCustomer, async (req, res) => {
         }
         const teacher = teacherRaw;
 
+        // Email endi login identifikatori emas (ota-ona paneli telefon+parol),
+        // shuning uchun email takrorlanishi o'quvchi qo'shishni to'smaydi.
         const cleanEmail = emailRaw ? String(emailRaw).toLowerCase().trim() : '';
-        if (cleanEmail !== '') {
-            const { data: allS } = await supabase.from('students').select('*').limit(1000);
-            const existing = (allS || []).find(s =>
-                (s.email || '').toLowerCase().trim() === cleanEmail &&
-                String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId)
-            );
-            if (existing) return res.status(400).json({ success: false, message: 'Bu email sizda mavjud!' });
-        }
 
         const hashedPassword = await bcrypt.hash(String(password), 10);
         const newId = crypto.randomUUID();
@@ -740,17 +734,7 @@ router.put('/:id', authAdminCustomer, async (req, res) => {
 
         let nextEmail = student.email || '';
         if (emailRaw !== undefined && emailRaw !== null) {
-            const cleanedEmail = String(emailRaw).toLowerCase().trim();
-            if (cleanedEmail !== '' && cleanedEmail !== (student.email || '').toLowerCase().trim()) {
-                const { data: allS } = await supabase.from('students').select('*').limit(1000);
-                const existing = (allS || []).find(s =>
-                    (s.email || '').toLowerCase().trim() === cleanedEmail &&
-                    String(pick(s, 'admincustomerid', 'adminCustomerId')) === String(userId) &&
-                    String(rowId(s)) !== String(id)
-                );
-                if (existing) return res.status(400).json({ success: false, message: 'Email band!' });
-            }
-            nextEmail = cleanedEmail;
+            nextEmail = String(emailRaw).toLowerCase().trim();
         }
 
         const oldTeacherId = pick(student, 'teacherid', 'teacherId');
